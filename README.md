@@ -171,11 +171,27 @@ column is a line the user chose to skip, so it steps over rather than
 completing; only the trailing row ends the sale. The cheatsheet rewrites
 itself to match the chosen flow.
 
+## Locking Qty to 1
+
+Press the **Qty** column heading to lock it, and again to unlock. While
+locked, the Qty cells can't be selected and everything that would go to
+one goes to the Price instead, so `Enter` walks price to price (line 1
+still stops at its Discount when discounts are on). A line that already
+has another quantity keeps it, so locking never changes a total. Unlock
+to type a return (negative Qty) or the `3*80` shorthand. The lock is
+remembered between visits. On a phone the heading row shows just this
+button.
+
 ## Discounts
 
 The **Disc %** button in the top strip, beside PPN, shows or hides the
 Discount column in one tap (the same setting as Settings → Line
 discounts).
+
+Turning it off also resets every discount not yet logged to none, and
+turning it back on does not restore them. While editing a logged sale
+that changes the sale's total; the ledger only changes if you save. A
+logged sale opened while the column is already off keeps its discounts.
 
 The per-line Discount field takes a `+`-separated chain of percents:
 `10+5+3` compounds to `0.9 x 0.95 x 0.97`. A **negative** percent is a

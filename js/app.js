@@ -35,6 +35,7 @@ const refs = {
   settingsBtn: $('#settingsBtn'),
   discBtn: $('#discBtn'),
   ppnBtn: $('#ppnBtn'),
+  qtyLockBtn: $('#qtyLockBtn'),
   itemsScroll: $('#itemsScroll'),
   itemRows: $('#itemRows'),
   grandTotal: $('#grandTotal'),
@@ -109,6 +110,7 @@ function shortcutRows(entryFlow) {
   return [
     ...enter,
     ['Ctrl+Enter', 'Complete the sale from anywhere'],
+    ['Qty heading', 'Lock Qty to 1, so entry goes price to price'],
     ['3 * 80', 'Quantity × price in one field (also 3x80)'],
     ['↑  ↓', 'Move between line rows'],
     ['←  →', 'Move between Qty and Price at a field edge'],

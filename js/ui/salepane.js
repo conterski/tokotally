@@ -89,6 +89,18 @@ export class SalePane {
     refs.ppnBtn.addEventListener('click', () =>
       this.settings.setPpnEnabled(!this.settings.ppnEnabled)
     );
+    refs.qtyLockBtn.addEventListener('click', () => {
+      this.settings.setQtyLocked(!this.settings.qtyLocked);
+      // Redrawn now rather than when the write lands: the focus that
+      // follows a button press must find the cells already in their new
+      // state, or unlocking would aim at a Qty that is still disabled.
+      this.renderStripToggles();
+      this.renderRows();
+      // Stated here as well as by app.js's button rule, which stands aside
+      // when the press leaves a field focused (as a tap on iOS does) —
+      // after unlocking, that would strand the cursor on Price.
+      this.focusEntryQty();
+    });
     refs.clearBtn.addEventListener('click', () => this.clearEntryWithUndo());
     refs.completeBtn.addEventListener('click', () => sale.completeSale());
 
@@ -162,8 +174,9 @@ export class SalePane {
    * Discount and PPN on the strip, beside settings: they change from one
    * sale to the next, so they are not buried in the dialog. PPN is
    * disabled while editing, where the sale keeps the rate it was logged
-   * with whatever this says. Discount never is: it only shows or hides
-   * the column, and a line's chain counts either way.
+   * with whatever this says. Discount never is: turning it off strips
+   * the discounts on screen (see SaleStore.clearDiscounts), and an edit
+   * only reaches the ledger when saved.
    */
   renderStripToggles() {
     const { refs, settings } = this;
@@ -173,6 +186,8 @@ export class SalePane {
     refs.ppnBtn.classList.toggle('btn--accent', settings.ppnEnabled);
     refs.ppnBtn.setAttribute('aria-pressed', String(settings.ppnEnabled));
     refs.ppnBtn.disabled = this.sale.editing;
+    // The Qty column title. Never disabled: locking changes no total.
+    refs.qtyLockBtn.setAttribute('aria-pressed', String(settings.qtyLocked));
   }
 
   renderSaleDate() {
@@ -202,6 +217,7 @@ export class SalePane {
   renderRows() {
     const { sale, refs } = this;
     const had = this.focusedCell();
+    if (this.settings.qtyLocked) sale.defaultBlankQty();
     const frag = document.createDocumentFragment();
     sale.items.forEach((item, index) => frag.append(this.buildRow(item, index)));
     refs.itemRows.replaceChildren(frag);
@@ -226,8 +242,9 @@ export class SalePane {
   restoreFocus({ index, area, entryQty }) {
     const last = this.refs.itemRows.children.length - 1;
     const row = entryQty ? last : Math.min(index, last);
+    const open = area === 'qty' && this.settings.qtyLocked ? 'price' : area;
     const field = this.refs.itemRows.children[row]?.querySelector(
-      `[data-area='${area}']`
+      `[data-area='${open}']`
     );
     if (!field || field.offsetParent === null) return;
     // No scroll: a caller about to move focus on (Enter appending a line)
@@ -237,7 +254,10 @@ export class SalePane {
     this.onFieldFocused(field);
   }
 
-  /** Focus the Qty of the line being entered — the last one. */
+  /**
+   * Focus the line being entered — the last one — at its Qty, or at its
+   * Price while Qty is locked (focusCell makes that substitution).
+   */
   focusEntryQty() {
     this.focusCell(this.refs.itemRows.children.length - 1, COL.QTY);
   }
@@ -378,6 +398,9 @@ export class SalePane {
       'data-area': area,
     });
     setValue(input, value);
+    // Disabled rather than read-only: a locked Qty can't be focused,
+    // selected or tabbed to.
+    if (area === 'qty') input.disabled = this.settings.qtyLocked;
     // Published so the number pad can reject a key with exactly the rule
     // that governs typing, keeping one definition of what each field takes.
     input._pattern = pattern;
@@ -498,10 +521,13 @@ export class SalePane {
       this.focusCell(index - 1, col);
       return;
     }
-    // Line 2's Qty retreats to line 1's Discount, the step Enter took.
-    if (col === COL.QTY && index === 1 && this.settings.discountEnabled)
+    // With Qty locked a line starts at its Price, so that is where the
+    // step back to the previous line is taken from.
+    const start = this.settings.qtyLocked ? COL.PRICE : COL.QTY;
+    // Line 2 retreats to line 1's Discount, the step Enter took.
+    if (col === start && index === 1 && this.settings.discountEnabled)
       this.focusCell(0, COL.DISC);
-    else if (col === COL.QTY) this.focusCell(index - 1, COL.PRICE);
+    else if (col === start) this.focusCell(index - 1, COL.PRICE);
     else if (col === COL.PRICE) this.focusCell(index, COL.QTY);
     else this.focusCell(index, COL.PRICE);
   }
@@ -560,9 +586,11 @@ export class SalePane {
    * arrows walk the whole grid without any per-column special cases.
    */
   neighbourCell(row, col, step) {
-    const ring = this.settings.discountEnabled
-      ? [COL.QTY, COL.PRICE, COL.DISC]
-      : [COL.QTY, COL.PRICE];
+    const ring = [COL.QTY, COL.PRICE, COL.DISC].filter(
+      (c) =>
+        (c !== COL.QTY || !this.settings.qtyLocked) &&
+        (c !== COL.DISC || this.settings.discountEnabled)
+    );
     const at = ring.indexOf(col) + step;
     if (at < 0) return [row - 1, ring[ring.length - 1]];
     if (at >= ring.length) return [row + 1, ring[0]];
@@ -628,11 +656,16 @@ export class SalePane {
     this.focusCell(index + 1, COL.QTY);
   }
 
-  /** Focus (row, column). Out-of-range rows simply leave focus put. */
+  /**
+   * Focus (row, column). Out-of-range rows simply leave focus put. While
+   * Qty is locked, anything bound for a Qty lands on that line's Price —
+   * so Enter, completing and clearing need no rules of their own.
+   */
   focusCell(row, col) {
     const node = this.refs.itemRows.children[row];
     if (!node) return;
-    const field = node.querySelector(`[data-area='${AREA[col]}']`);
+    const open = col === COL.QTY && this.settings.qtyLocked ? COL.PRICE : col;
+    const field = node.querySelector(`[data-area='${AREA[open]}']`);
     // A hidden Discount column (the setting is off) is not focusable.
     if (!field || field.offsetParent === null) return;
     // preventScroll matters: left to itself the browser scrolls the

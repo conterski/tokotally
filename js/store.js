@@ -107,6 +107,9 @@ export class SettingsStore extends Emitter {
     this.accent = validAccent(values.accent);
     this.darkMode = (values.dark_mode ?? '1') === '1';
     this.discountEnabled = (values.discount_enabled ?? '0') === '1';
+    // Lock Qty to 1: the Qty cells are disabled and entry goes price to
+    // price. A line that already has another quantity keeps it.
+    this.qtyLocked = (values.qty_locked ?? '0') === '1';
     // Charge PPN on the sale being composed. Off by default, for the same
     // reason. Only the *setting* is a switch: what each sale was actually
     // charged is stored with it as a rate (see core.js).
@@ -164,7 +167,17 @@ export class SettingsStore extends Emitter {
     const next = Boolean(v);
     if (next === this.discountEnabled) return;
     this.discountEnabled = next;
+    // Told straight away, not on 'changed': only this step, on to off,
+    // strips the discounts already entered.
+    if (!next) this.emit('discountsOff');
     this._write('discount_enabled', next ? '1' : '0');
+  }
+
+  setQtyLocked(v) {
+    const next = Boolean(v);
+    if (next === this.qtyLocked) return;
+    this.qtyLocked = next;
+    this._write('qty_locked', next ? '1' : '0');
   }
 
   setPpnEnabled(v) {
@@ -507,6 +520,7 @@ export class SaleStore extends Emitter {
     // Toggling PPN changes what the sale is worth, so the totals have to
     // be redrawn when it does.
     settings.on('changed', () => this.emit('values', {}));
+    settings.on('discountsOff', () => this.clearDiscounts());
     // Start with one blank row to type into.
     this.items = [blankRow()];
     // Kept across sales so a batch back-logged for one day is typed once.
@@ -587,6 +601,35 @@ export class SaleStore extends Emitter {
     if (!this.items[row]) return;
     this.items[row].discount = String(text);
     this.emit('values', { row });
+  }
+
+  /**
+   * Back to no discount on every line not yet logged: the ones on screen,
+   * a new sale parked behind an edit, and a cleared entry that Undo could
+   * bring back — a hidden discount would still count. Logged sales in the
+   * ledger are untouched.
+   */
+  clearDiscounts() {
+    const lists = [this.items, this._composeStash?.items, this._undoItems];
+    let changed = false;
+    for (const item of lists.flatMap((list) => list || [])) {
+      if (!item.discount) continue;
+      item.discount = '';
+      changed = true;
+    }
+    if (changed) this.emit('structure');
+  }
+
+  /**
+   * Give an emptied Qty its default back on lines with no price yet, so a
+   * line can't be stuck at nothing while the Qty cells are locked. No
+   * total changes: an unpriced line is worth nothing either way. Silent,
+   * for the caller to run just before it draws the rows.
+   */
+  defaultBlankQty() {
+    for (const item of this.items) {
+      if (rowBlank(item) && !item.qty) item.qty = DEFAULT_QTY;
+    }
   }
 
   /**

@@ -579,6 +579,56 @@ button {
   font-size: var(--font-sm);
 }
 
+/* The Qty column title, which is also the Qty lock toggle. */
+.qty-lock {
+  position: relative;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-sm);
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+
+/* A taller tap target than the small pill it is drawn as. */
+.qty-lock::after {
+  content: '';
+  position: absolute;
+  inset: -7px -4px;
+}
+
+.qty-lock__icon {
+  display: none;
+  width: 0.85em;
+  height: 0.85em;
+}
+
+.qty-lock[aria-pressed='true'] {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.qty-lock[aria-pressed='true'] .qty-lock__icon {
+  display: block;
+}
+
+/* A locked Qty: just its number, muted. opacity and the text-fill colour
+   override what iOS Safari does to disabled inputs on its own. */
+.item-row .input:disabled {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+  -webkit-text-fill-color: var(--text-muted);
+  opacity: 1;
+  cursor: default;
+}
+
 .items {
   padding: var(--space-md) var(--space-lg);
   min-height: 0;
@@ -1363,9 +1413,26 @@ dialog.centered {
     flex-wrap: wrap;
   }
 
-  /* The desktop column header has no meaning once rows are two-line. */
+  /* No room for column titles here, but the Qty one is the lock toggle:
+     the row stays, on the line items' own grid so it sits over Qty. */
   .colhead {
-    display: none;
+    padding: 0 calc(var(--space-md) + 2px);
+    margin-top: var(--space-xs);
+  }
+
+  .colhead > :not(.qty-lock) {
+    visibility: hidden;
+    height: 0;
+    overflow: hidden;
+  }
+
+  .qty-lock {
+    justify-self: stretch;
+    justify-content: center;
+    gap: 2px;
+    min-height: 26px;
+    padding: 0;
+    font-size: 12px;
   }
 
   /* --- line items: one entry per line ----------------------------- */
@@ -1378,17 +1445,22 @@ dialog.centered {
      being cut off — money is never truncated. The floor is in ch so it
      covers the same digit count whatever the font size or decimals
      setting, rather than a pixel guess that only suits one of them. */
+  .colhead,
   .item-row {
     grid-template-columns:
       auto minmax(32px, 46px) auto minmax(34px, 1fr)
       minmax(32px, 44px) minmax(11ch, max-content) 26px;
     grid-template-areas: 'num qty mult price disc tot remove';
     gap: 0 var(--space-xs);
-    height: 46px;
-    padding: 0 2px;
     align-items: center;
   }
 
+  .item-row {
+    height: 46px;
+    padding: 0 2px;
+  }
+
+  .app[data-discounts='off'] .colhead,
   .app[data-discounts='off'] .item-row {
     grid-template-columns:
       auto minmax(32px, 46px) auto minmax(34px, 1fr) 0
@@ -1601,12 +1673,14 @@ dialog.centered {
     gap: 2px;
   }
 
+  .colhead,
   .item-row {
     grid-template-columns:
       auto minmax(28px, 38px) auto minmax(30px, 1fr)
       minmax(28px, 38px) minmax(11ch, max-content) 24px;
   }
 
+  .app[data-discounts='off'] .colhead,
   .app[data-discounts='off'] .item-row {
     grid-template-columns:
       auto minmax(28px, 40px) auto minmax(32px, 1fr) 0
