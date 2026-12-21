@@ -385,6 +385,7 @@ export class SalePane {
       field.addEventListener('keydown', (e) =>
         this.onFieldKey(e, { index, col, isLast, item, qty, price, disc })
       );
+      keepSelectedOnClick(field);
     }
 
     row._parts = { item, qty, price, disc, total, hint, syncQtyTone };
@@ -730,6 +731,29 @@ export class SalePane {
 /** True when there is a caret rather than a selection. */
 function collapsed(field) {
   return field.selectionStart === field.selectionEnd;
+}
+
+/**
+ * A click or tap on a field whose whole value is selected would drop a
+ * caret into it, so the next digit joined the old value (Qty's 1 became
+ * 12). Keep it selected, as it does an untouched default Qty however it
+ * came to be unselected; elsewhere a click places the caret as usual.
+ */
+function keepSelectedOnClick(field) {
+  let whole = false;
+  field.addEventListener('pointerdown', () => {
+    whole =
+      document.activeElement === field &&
+      field.selectionStart === 0 &&
+      field.selectionEnd === field.value.length;
+  });
+  field.addEventListener('click', () => {
+    if (!whole && !field.classList.contains('input--tentative')) return;
+    // Later, not here: the browser drops the selection after this event.
+    setTimeout(() => {
+      if (document.activeElement === field) field.select();
+    });
+  });
 }
 
 function prefersReducedMotion() {

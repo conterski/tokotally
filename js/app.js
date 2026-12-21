@@ -194,7 +194,7 @@ async function main() {
 
   wireHelp();
   buildHelp(settings.entryFlow);
-  wireTabs();
+  wireTabs(ledgerPane);
   wireShortcuts({ sale, salePane, drawer });
   wireEntryFocus(salePane);
   applyTheme(settings);
@@ -299,9 +299,13 @@ function showView(view) {
   refs.tabLedger.classList.toggle('tab--on', view === 'ledger');
 }
 
-function wireTabs() {
+function wireTabs(ledgerPane) {
   for (const tab of [refs.tabSale, refs.tabLedger]) {
-    tab.addEventListener('click', () => showView(tab.dataset.view));
+    tab.addEventListener('click', () => {
+      showView(tab.dataset.view);
+      // Open at the newest sale. Only now: a hidden list can't be scrolled.
+      if (tab.dataset.view === 'ledger') ledgerPane.scrollToEnd(false);
+    });
   }
 }
 

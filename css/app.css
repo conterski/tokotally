@@ -919,6 +919,9 @@ button {
   border-radius: var(--radius-sm);
   scroll-margin-block: var(--space-md);
   transition: background-color var(--anim-fast);
+  /* Skip laying out rows that are off screen: with thousands of sales that
+     was most of a second on every sale, and a lag on every keystroke. */
+  content-visibility: auto;
 }
 
 .log-row::after {
@@ -1652,6 +1655,8 @@ dialog.centered {
     gap: var(--space-sm);
     height: auto;
     padding: var(--space-sm) var(--space-xs);
+    /* What an off-screen row is taken to hold: its buttons' height. */
+    contain-intrinsic-height: auto 36px;
   }
 
   /* --- type: stop scaling money down on a small screen ------------- */

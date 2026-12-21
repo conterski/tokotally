@@ -58,10 +58,32 @@ toastUndo.addEventListener('click', () => {
   if (fn) fn();
 });
 
+/**
+ * Sit the toast just above the pane's footer, so its Undo never lies over
+ * Complete Sale or the number pad under them.
+ */
+function placeToast() {
+  const tops = [...document.querySelectorAll('.bottombar, .ledger-foot')]
+    .map((bar) => bar.getBoundingClientRect())
+    .filter((box) => box.height > 0) // the hidden pane's has none
+    .map((box) => box.top);
+  if (!tops.length) return;
+  toastEl.style.bottom = `${window.innerHeight - Math.min(...tops) + 8}px`;
+}
+
+// The footer moves while a toast is up when the pad opens or the tab changes.
+const footerWatch = new ResizeObserver(placeToast);
+for (const node of document.querySelectorAll(
+  '.pane, .bottombar, .ledger-foot, .numpad'
+)) {
+  footerWatch.observe(node);
+}
+
 export function showToast(message, undo = null) {
   toastMsg.textContent = message;
   undoAction = undo;
   toastUndo.classList.toggle('hidden', !undo);
+  placeToast();
   toastEl.classList.add('toast--shown');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(dismissToast, 5000);
