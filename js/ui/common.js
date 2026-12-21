@@ -83,7 +83,9 @@ let onMenuClose = null;
  * Open a menu anchored under `anchor`.
  *
  * `items` is a list of {label, onSelect, current, danger, disabled} or
- * {separator: true}. One menu element exists at a time — a long ledger
+ * {separator: true}. An item may carry `actions`, a list of {icon, label,
+ * onSelect, danger, disabled}: small buttons at the right of its row, with
+ * `label` read out rather than shown. One menu element exists at a time — a long ledger
  * would otherwise keep hundreds of live menus around, which is why the
  * desktop version shares a single Menu instance too.
  */
@@ -98,19 +100,38 @@ export function openMenu(anchor, items, { onClose } = {}) {
     const classes = ['menu__item'];
     if (item.current) classes.push('menu__item--current');
     if (item.danger) classes.push('menu__item--danger');
-    menu.append(
-      el('button', {
-        class: classes.join(' '),
-        type: 'button',
-        role: 'menuitem',
-        text: item.label,
-        disabled: item.disabled || false,
-        onclick: () => {
-          closeMenu();
-          item.onSelect?.();
+    const choose = (chosen) => () => {
+      closeMenu();
+      chosen.onSelect?.();
+    };
+    const main = el('button', {
+      class: classes.join(' '),
+      type: 'button',
+      role: 'menuitem',
+      text: item.label,
+      disabled: item.disabled || false,
+      onclick: choose(item),
+    });
+    if (!item.actions) {
+      menu.append(main);
+      continue;
+    }
+    const buttons = item.actions.map((action) =>
+      el(
+        'button',
+        {
+          class: `menu__action${action.danger ? ' menu__action--danger' : ''}`,
+          type: 'button',
+          role: 'menuitem',
+          'aria-label': action.label,
+          title: action.label,
+          disabled: action.disabled || false,
+          onclick: choose(action),
         },
-      })
+        icon(action.icon, 'menu__icon')
+      )
     );
+    menu.append(el('div', { class: 'menu__row' }, [main, ...buttons]));
   }
   document.body.append(menu);
 
@@ -203,7 +224,17 @@ const nameForm = nameDlg.querySelector('form');
 const nameTitle = $('#nameTitle');
 const nameField = $('#nameField');
 const nameCancel = $('#nameCancel');
+const nameError = $('#nameError');
 let nameResolve = null;
+let nameValidate = null;
+
+/** Show why the name was refused, or clear it with null. */
+function setNameError(message) {
+  nameError.textContent = message || '';
+  nameError.classList.toggle('hidden', !message);
+}
+
+nameField.addEventListener('input', () => setNameError(null));
 
 nameCancel.addEventListener('click', () => settleName(null));
 nameDlg.addEventListener('cancel', (e) => {
@@ -214,6 +245,13 @@ nameForm.addEventListener('submit', (e) => {
   e.preventDefault();
   const value = nameField.value.trim();
   if (!value) return; // a blank name is simply not a submit
+  const error = nameValidate?.(value);
+  if (error) {
+    setNameError(error);
+    nameField.focus();
+    nameField.select();
+    return;
+  }
   settleName(value);
 });
 
@@ -225,8 +263,13 @@ function settleName(value) {
   resolve?.(value);
 }
 
-/** Prompt for a log name; resolves the trimmed name, or null if cancelled. */
-export function promptName({ title, value = '' }) {
+/**
+ * Prompt for a log name; resolves the trimmed name, or null if cancelled.
+ * `validate` may return a message, which keeps the dialog open and shows it.
+ */
+export function promptName({ title, value = '', validate = null }) {
+  nameValidate = validate;
+  setNameError(null);
   nameTitle.textContent = title;
   nameField.value = value;
   nameDlg.showModal();

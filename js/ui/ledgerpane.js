@@ -9,7 +9,6 @@
 
 import { formatDateDisplay, formatTime } from '../core.js';
 import {
-  confirmAction,
   el,
   icon,
   openMenu,
@@ -24,7 +23,16 @@ import { tweenNumber } from './tween.js';
 const TAPE_PRINTER_URL = '../cetak/';
 
 export class LedgerPane {
-  constructor({ ledger, logs, sale, settings, refs, onToast, onBackToSale }) {
+  constructor({
+    ledger,
+    logs,
+    sale,
+    settings,
+    refs,
+    onToast,
+    onBackToSale,
+    onEditStarted,
+  }) {
     this.ledger = ledger;
     this.logs = logs;
     this.sale = sale;
@@ -34,6 +42,8 @@ export class LedgerPane {
     // Returns the user to entering sales (the first Qty) after clearing
     // from the Sale panel, where they were mid-entry.
     this.onBackToSale = onBackToSale;
+    // On a phone the sale panel is behind its own tab.
+    this.onEditStarted = onEditStarted;
     this.prevCount = 0;
 
     this.todayTween = tweenNumber((v) => {
@@ -113,19 +123,28 @@ export class LedgerPane {
     const beingEdited =
       this.sale.editing && this.sale.editingTxnId === record.id;
 
-    const more = el(
-      'button',
-      {
-        class: 'log-row__more',
-        type: 'button',
-        'aria-label': `Actions for sale No. ${record.seqNo}`,
-        onclick: (e) => {
-          e.stopPropagation();
-          this.openRowMenu(e.currentTarget, index, record);
+    const action = (name, verb, onClick, extra = '') =>
+      el(
+        'button',
+        {
+          class: `log-row__action${extra}`,
+          type: 'button',
+          'aria-label': `${verb} sale No. ${record.seqNo}`,
+          title: verb,
+          onclick: onClick,
         },
-      },
-      icon('i-dots', 'icon--dots')
-    );
+        icon(name, 'menu__icon')
+      );
+    const actions = el('div', { class: 'log-row__actions' }, [
+      // Load this sale into the left input panel for editing.
+      action('i-pencil', 'Edit', () => this.editSale(index)),
+      action(
+        'i-trash',
+        'Delete',
+        () => this.deleteSale(index),
+        ' log-row__action--danger'
+      ),
+    ]);
 
     const classes = ['log-row'];
     if (beingEdited) classes.push('log-row--editing');
@@ -152,8 +171,21 @@ export class LedgerPane {
           text: formatTime(record.createdAt),
         }),
       ]),
-      more,
+      actions,
     ]);
+  }
+
+  /** Open a sale for editing and go to the panel it opens in. */
+  async editSale(index) {
+    await this.sale.beginEdit(index);
+    this.onEditStarted();
+  }
+
+  /** One tap, no dialog: the Undo toast is the safety net. */
+  async deleteSale(index) {
+    const wasEditing = this.sale.editing;
+    await this.ledger.deleteSale(index);
+    this.toastUndo('Sale deleted', wasEditing);
   }
 
   scrollToEnd(smooth = true) {
@@ -223,14 +255,21 @@ export class LedgerPane {
    * hidden behind the phone's Ledger tab).
    */
   async clearLog() {
+    const wasEditing = this.sale.editing;
     await this.ledger.clearLog();
-    this.toastUndo('Log cleared');
+    this.toastUndo('Log cleared', wasEditing);
     this.onBackToSale();
   }
 
-  /** Delete and Clear both offer the same Undo: whatever went last. */
-  toastUndo(message) {
-    this.onToast(message, () => this.ledger.undoRemove());
+  /**
+   * Delete (a sale or a log) and Clear all offer Undo and no confirm box.
+   * `undo` defaults to whatever the ledger removed last.
+   */
+  toastUndo(message, wasEditing, undo = () => this.ledger.undoRemove()) {
+    // If that took the sale being edited with it, say so here: this toast
+    // replaces the one the sale pane just put up.
+    const cancelled = wasEditing && !this.sale.editing;
+    this.onToast(cancelled ? `${message} — edit cancelled` : message, undo);
   }
 
   openLogMenu() {
@@ -240,68 +279,61 @@ export class LedgerPane {
         label: `${log.id === logs.currentLogId ? '✓  ' : '     '}${log.name}`,
         current: log.id === logs.currentLogId,
         onSelect: () => logs.selectLog(log.id),
+        // These act on their own row's log, active or not.
+        actions: [
+          {
+            icon: 'i-pencil',
+            label: `Rename ${log.name}`,
+            onSelect: () => this.renameLog(log),
+          },
+          {
+            icon: 'i-trash',
+            label: `Delete ${log.name}`,
+            danger: true,
+            // Always keep at least one log alive.
+            disabled: logs.count <= 1,
+            onSelect: () => this.deleteLog(log),
+          },
+        ],
       })),
       { separator: true },
       {
         label: 'New log…',
         onSelect: async () => {
-          const name = await promptName({ title: 'New log' });
+          const name = await promptName({
+            title: 'New log',
+            validate: (v) => this.nameError(v),
+          });
           if (name) await logs.createLog(name);
         },
-      },
-      {
-        label: 'Rename…',
-        onSelect: async () => {
-          const name = await promptName({
-            title: 'Rename log',
-            value: logs.currentLogName,
-          });
-          if (name) await logs.renameLog(logs.currentLogId, name);
-        },
-      },
-      {
-        label: 'Delete log',
-        danger: true,
-        // Always keep at least one log alive.
-        disabled: logs.count <= 1,
-        onSelect: () => this.confirmDeleteLog(),
       },
     ]);
   }
 
-  async confirmDeleteLog() {
-    const { logs } = this;
-    const ok = await confirmAction({
-      title: `Delete "${logs.currentLogName}"?`,
-      body:
-        'This permanently deletes the log and every sale logged in it. ' +
-        'This cannot be undone.',
-      okLabel: 'Delete log',
+  async renameLog(log) {
+    const name = await promptName({
+      title: 'Rename log',
+      value: log.name,
+      validate: (v) => this.nameError(v, log.id),
     });
-    if (ok) await logs.deleteLog(logs.currentLogId);
+    if (name) await this.logs.renameLog(log.id, name);
   }
 
-  openRowMenu(anchor, index, record) {
-    const rowEl = anchor.closest('.log-row');
-    rowEl?.classList.add('log-row--menu-open');
-    openMenu(
-      anchor,
-      [
-        {
-          label: 'Edit',
-          // Load this sale into the left input panel for editing.
-          onSelect: () => this.sale.beginEdit(index),
-        },
-        {
-          label: 'Delete',
-          danger: true,
-          onSelect: async () => {
-            await this.ledger.deleteSale(index);
-            this.toastUndo('Sale deleted');
-          },
-        },
-      ],
-      { onClose: () => rowEl?.classList.remove('log-row--menu-open') }
+  /** Why the name dialog should refuse `name`, or null if it's free. */
+  nameError(name, exceptId) {
+    return this.logs.isNameTaken(name, exceptId)
+      ? `A log named "${name}" already exists.`
+      : null;
+  }
+
+  async deleteLog(log) {
+    const wasEditing = this.sale.editing;
+    // Name it, since nothing asked first; a long one is cut short.
+    const shown =
+      log.name.length > 24 ? `${log.name.slice(0, 23)}…` : log.name;
+    await this.logs.deleteLog(log.id);
+    this.toastUndo(`Deleted "${shown}"`, wasEditing, () =>
+      this.logs.undoDeleteLog()
     );
   }
 }

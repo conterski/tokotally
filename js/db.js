@@ -12,6 +12,8 @@
  * small enough that reading a log's rows is cheap.
  */
 
+import { keepQtyText } from './core.js';
+
 const DB_NAME = 'tokotally';
 const DB_VERSION = 1;
 
@@ -133,6 +135,17 @@ export class Database {
     );
     this._deleteTxnsIn(tx, ids);
     tx.objectStore(STORES.logs).delete(logId);
+    await done(tx);
+  }
+
+  /**
+   * Put back a log that deleteLog removed (Undo), under its original key,
+   * which the key generator never hands out again. Its sales follow
+   * through restoreTransaction.
+   */
+  async restoreLog({ id, name }) {
+    const tx = this._tx(STORES.logs, 'readwrite');
+    tx.objectStore(STORES.logs).add({ id, name: String(name) });
     await done(tx);
   }
 
@@ -262,12 +275,13 @@ export class Database {
   _putLineItems(tx, txnId, items) {
     const store = tx.objectStore(STORES.lineItems);
     for (const i of items) {
-      store.add({
+      const line = {
         transactionId: txnId,
         qty: Number(i.qty),
         price: Number(i.price),
         discount: String(i.discount || ''),
-      });
+      };
+      store.add(keepQtyText(line, i.qtyText));
     }
   }
 
@@ -279,11 +293,16 @@ export class Database {
     const rows = await req(idx.getAll(IDBKeyRange.only(txnId)));
     return rows
       .sort((a, b) => a.id - b.id)
-      .map((r) => ({
-        qty: Number(r.qty),
-        price: Number(r.price),
-        discount: String(r.discount || ''),
-      }));
+      .map((r) =>
+        keepQtyText(
+          {
+            qty: Number(r.qty),
+            price: Number(r.price),
+            discount: String(r.discount || ''),
+          },
+          r.qtyText
+        )
+      );
   }
 
   /** Swap a transaction's line items for a new set. */
@@ -516,13 +535,14 @@ function parseBackup(data) {
     if (id === null || seenLines.has(id)) continue;
     if (!seenTxns.has(r.transactionId)) continue; // belongs to no sale
     seenLines.add(id);
-    lineItems.push({
+    const line = {
       id,
       transactionId: r.transactionId,
       qty: finite(r.qty),
       price: finite(r.price),
       discount: String(r.discount ?? ''),
-    });
+    };
+    lineItems.push(keepQtyText(line, r.qtyText));
   }
 
   // Settings are keyed by name and read back through their own coercion

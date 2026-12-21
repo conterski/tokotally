@@ -18,19 +18,15 @@ export const DEFAULT_QTY = 1;
 /**
  * Multiplicative factor for a '+'-separated percent chain.
  *
- * "10+5" -> 0.9 * 0.95. A comma is accepted as a decimal separator
- * (matching the number fields). Blank or unparseable parts are skipped;
+ * "10+5" -> 0.9 * 0.95. Each link may itself be a sum ("100/3"), read
+ * as the number fields read one. Blank or unparseable parts are skipped;
  * a blank chain yields 1.0, so a line with no discount is left alone.
  */
 export function discountFactor(text) {
   let factor = 1.0;
-  for (const raw of String(text ?? '').replace(/,/g, '.').split('+')) {
-    const part = raw.trim();
-    if (!part) continue;
-    const pct = Number(part);
-    // Number('') is 0 and Number('1 2') is NaN — mirror Python's float()
-    // by skipping anything that isn't a clean number.
-    if (!Number.isFinite(pct)) continue;
+  for (const part of String(text ?? '').split('+')) {
+    const pct = evaluate(part);
+    if (pct === null) continue;
     factor *= (100.0 - pct) / 100.0;
   }
   return factor;
@@ -202,10 +198,68 @@ export function formatMoney(value, decimals, currency) {
 }
 
 /**
- * Parse a number the way the input fields do: blank/garbage is 0 and a
- * comma reads as a decimal point.
+ * The arithmetic the number fields accept: any number of + - * / (also
+ * x, X, × and ÷), * and / before + and -, a comma as the decimal point.
+ * No brackets. Written out rather than handed to eval(). Mirrors
+ * backend/expression.py.
+ *
+ * Returns null when the text is not a sum that can be done. An operator
+ * still waiting for its number is ignored, so "12+" reads as 12.
  */
+export function evaluate(text) {
+  const s = String(text ?? '')
+    .replace(/,/g, '.')
+    .replace(/[×xX]/g, '*')
+    .replace(/÷/g, '/')
+    .replace(/[-+*/\s]+$/, '');
+
+  const token = /\s*([0-9]+(?:\.[0-9]*)?|\.[0-9]+|[-+*/])/y;
+  const tokens = [];
+  while (token.lastIndex < s.length) {
+    const match = token.exec(s);
+    if (!match) return null;
+    tokens.push(match[1]);
+  }
+
+  let i = 0;
+  const factor = () => {
+    let sign = 1;
+    while (tokens[i] === '+' || tokens[i] === '-') {
+      if (tokens[i++] === '-') sign = -sign;
+    }
+    // A stray * or /, or nothing at all, comes out as NaN.
+    return sign * Number(tokens[i++] ?? NaN);
+  };
+  const term = () => {
+    let value = factor();
+    while (tokens[i] === '*' || tokens[i] === '/') {
+      value = tokens[i++] === '*' ? value * factor() : value / factor();
+    }
+    return value;
+  };
+
+  let total = term();
+  while (i < tokens.length) {
+    const op = tokens[i++];
+    if (op !== '+' && op !== '-') return null; // two numbers, nothing between
+    total = op === '+' ? total + term() : total - term();
+  }
+  // Dividing by zero lands here too. Rounding drops the float dust, so
+  // 0.1+0.2 reads 0.3.
+  return Number.isFinite(total) ? Number(total.toFixed(10)) : null;
+}
+
+/**
+ * Set (or, for '', drop) the sum a line's qty was typed as. Only a line
+ * with one carries `qtyText`. Returns the line.
+ */
+export function keepQtyText(line, text) {
+  if (text) line.qtyText = String(text);
+  else delete line.qtyText;
+  return line;
+}
+
+/** A field's value: its sum, or 0 when it holds none. */
 export function parseField(s) {
-  const n = parseFloat(String(s ?? '').replace(',', '.'));
-  return Number.isNaN(n) ? 0 : n;
+  return evaluate(s) ?? 0;
 }

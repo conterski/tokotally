@@ -31,6 +31,8 @@ import {
   saleTotal,
   subtotal,
   todayIso,
+  keepQtyText,
+  parseField,
 } from './core.js';
 
 /** Minimal synchronous event emitter. */
@@ -229,6 +231,8 @@ export class LogsStore extends Emitter {
     this._ledger = ledger;
     this.logs = [];
     this.currentLogId = -1;
+    // What the Undo toast would put back: the last deleted log.
+    this._removed = null;
   }
 
   static async create(db, ledger) {
@@ -258,6 +262,24 @@ export class LogsStore extends Emitter {
     return log ? log.name : '';
   }
 
+  /**
+   * True if a log other than `exceptId` is already called `name`. Capitals
+   * don't tell two logs apart in the picker, so they don't here either.
+   */
+  isNameTaken(name, exceptId = -1) {
+    const wanted = String(name).trim().toLowerCase();
+    return this.logs.some(
+      (l) => l.id !== Number(exceptId) && l.name.trim().toLowerCase() === wanted
+    );
+  }
+
+  /** The next free "Log N" (counting alone repeats after a delete). */
+  _defaultName() {
+    let n = this.logs.length + 1;
+    while (this.isNameTaken(`Log ${n}`)) n += 1;
+    return `Log ${n}`;
+  }
+
   /** Make `logId` the active log — ledger view and save target both. */
   async selectLog(logId) {
     logId = Number(logId);
@@ -269,9 +291,13 @@ export class LogsStore extends Emitter {
     this.emit('changed');
   }
 
-  /** Create a named log and immediately make it active. */
+  /**
+   * Create a named log and immediately make it active. A name another log
+   * already has is refused (the name dialog says so first).
+   */
   async createLog(name) {
-    const clean = String(name).trim() || `Log ${this.logs.length + 1}`;
+    const clean = String(name).trim() || this._defaultName();
+    if (this.isNameTaken(clean)) return;
     const record = await this._db.createLog(clean);
     this.logs.push(record);
     this.emit('changed');
@@ -283,7 +309,7 @@ export class LogsStore extends Emitter {
   async renameLog(logId, name) {
     const clean = String(name).trim();
     const log = this.logs.find((l) => l.id === Number(logId));
-    if (!log || !clean) return;
+    if (!log || !clean || this.isNameTaken(clean, log.id)) return;
     await this._db.renameLog(log.id, clean);
     log.name = clean;
     this.emit('changed');
@@ -294,6 +320,19 @@ export class LogsStore extends Emitter {
     logId = Number(logId);
     const at = this.logs.findIndex((l) => l.id === logId);
     if (at < 0 || this.logs.length <= 1) return;
+    // Read it all first, for undoDeleteLog: there is no confirm box.
+    const rows = await this._db.allTransactions(logId);
+    const sales = await Promise.all(
+      rows.map(async (record) => ({
+        record,
+        items: await this._db.getLineItems(record.id),
+      }))
+    );
+    this._removed = {
+      log: this.logs[at],
+      sales,
+      wasCurrent: logId === this.currentLogId,
+    };
     await this._db.deleteLog(logId);
     this.logs.splice(at, 1);
     this.emit('changed');
@@ -301,6 +340,26 @@ export class LogsStore extends Emitter {
       this.currentLogId = -1;
       await this.selectLog(this.logs[0].id);
     }
+  }
+
+  /**
+   * Put back the log deleteLog removed last, sales and all. If it was the
+   * active log it becomes active again.
+   */
+  async undoDeleteLog() {
+    const removed = this._removed;
+    this._removed = null;
+    if (!removed) return;
+    const { log, sales, wasCurrent } = removed;
+    await this._db.restoreLog(log);
+    for (const { record, items } of sales) {
+      await this._db.restoreTransaction(record, items);
+    }
+    // Back to its old place: the picker is in creation (id) order.
+    this.logs.push(log);
+    this.logs.sort((a, b) => a.id - b.id);
+    this.emit('changed');
+    if (wasCurrent) await this.selectLog(log.id);
   }
 
   /** Re-read logs from storage (after a backup restore). */
@@ -441,11 +500,16 @@ export class LedgerStore extends Emitter {
     if (saleDate === null) return;
     const clean = items
       .filter((it) => Number(it.qty || 0) || Number(it.price || 0))
-      .map((it) => ({
-        qty: Number(it.qty),
-        price: Number(it.price),
-        discount: String(it.discount || ''),
-      }));
+      .map((it) =>
+        keepQtyText(
+          {
+            qty: Number(it.qty),
+            price: Number(it.price),
+            discount: String(it.discount || ''),
+          },
+          it.qtyText
+        )
+      );
     const record = this.rows[row];
     const total = saleTotal(clean, record.ppnRate || 0);
     if (total === 0) return;
@@ -521,6 +585,9 @@ export class SaleStore extends Emitter {
     // be redrawn when it does.
     settings.on('changed', () => this.emit('values', {}));
     settings.on('discountsOff', () => this.clearDiscounts());
+    // Switching or deleting a log, Clear Log and deleting a sale can all
+    // take the sale being edited off the ledger.
+    ledger.on('structure', () => this._dropOrphanedEdit());
     // Start with one blank row to type into.
     this.items = [blankRow()];
     // Kept across sales so a batch back-logged for one day is typed once.
@@ -585,10 +652,21 @@ export class SaleStore extends Emitter {
     return item ? lineTotal(item) : 0;
   }
 
-  setQty(row, value) {
+  setQty(row, value, text = '') {
     if (!this.items[row]) return;
     this.items[row].qty = Number(value);
+    keepQtyText(this.items[row], text);
     this.emit('values', { row });
+  }
+
+  /**
+   * Take what was typed in a Qty field, keeping a sum as typed:
+   * ".05x.07x4" counts as 0.014 pieces but stays on screen.
+   */
+  setQtyText(row, text) {
+    const typed = String(text).trim();
+    const plain = /^-?[0-9]*[.,]?[0-9]*$/.test(typed);
+    this.setQty(row, parseField(typed), plain ? '' : typed);
   }
 
   setPrice(row, value) {
@@ -628,7 +706,10 @@ export class SaleStore extends Emitter {
    */
   defaultBlankQty() {
     for (const item of this.items) {
-      if (rowBlank(item) && !item.qty) item.qty = DEFAULT_QTY;
+      if (rowBlank(item) && !item.qty) {
+        item.qty = DEFAULT_QTY;
+        keepQtyText(item, '');
+      }
     }
   }
 
@@ -719,11 +800,16 @@ export class SaleStore extends Emitter {
     }
     const lines = snap.items || [];
     this.items = lines.length
-      ? lines.map((l) => ({
-          qty: Number(l.qty),
-          price: Number(l.price),
-          discount: String(l.discount || ''),
-        }))
+      ? lines.map((l) =>
+          keepQtyText(
+            {
+              qty: Number(l.qty),
+              price: Number(l.price),
+              discount: String(l.discount || ''),
+            },
+            l.qtyText
+          )
+        )
       : [blankRow()];
     this.editingId = Number(snap.id);
     this.editSeqNo = Number(snap.seqNo);
@@ -739,6 +825,18 @@ export class SaleStore extends Emitter {
   cancelEdit() {
     if (this.editingId === null) return;
     this._exitEdit(true);
+  }
+
+  /**
+   * Leave edit mode if the sale being edited is no longer listed. Left in
+   * place, Save had nowhere to write and threw the edit away without a word.
+   */
+  _dropOrphanedEdit() {
+    if (this.editingId === null) return;
+    if (this._ledger.rowForTxnId(this.editingId) >= 0) return;
+    const seq = this.editSeqNo;
+    this._exitEdit(true);
+    this.emit('editCancelled', seq);
   }
 
   _exitEdit(restore) {
@@ -781,11 +879,12 @@ export class SaleStore extends Emitter {
     // can later be reopened and edited line by line.
     const items = this.items
       .filter((i) => !rowBlank(i))
-      .map((i) => ({
-        qty: i.qty,
-        price: i.price,
-        discount: i.discount || '',
-      }));
+      .map((i) =>
+        keepQtyText(
+          { qty: i.qty, price: i.price, discount: i.discount || '' },
+          i.qtyText
+        )
+      );
 
     if (this.editingId !== null) {
       if (total === 0) return; // nothing to save; stay in edit mode

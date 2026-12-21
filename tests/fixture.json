@@ -1,5 +1,143 @@
 {
  "priceMultiplier": 1000,
+ "evaluate": [
+  {
+   "input": "",
+   "expected": null
+  },
+  {
+   "input": "5",
+   "expected": 5.0
+  },
+  {
+   "input": "-3",
+   "expected": -3.0
+  },
+  {
+   "input": "12,5",
+   "expected": 12.5
+  },
+  {
+   "input": "1.5.2",
+   "expected": null
+  },
+  {
+   "input": "abc",
+   "expected": null
+  },
+  {
+   "input": "1 2",
+   "expected": null
+  },
+  {
+   "input": "2+3",
+   "expected": 5.0
+  },
+  {
+   "input": "10-4-3",
+   "expected": 3.0
+  },
+  {
+   "input": "2+3*4",
+   "expected": 14.0
+  },
+  {
+   "input": "20/4/5",
+   "expected": 1.0
+  },
+  {
+   "input": "3*80",
+   "expected": 240.0
+  },
+  {
+   "input": "3x80",
+   "expected": 240.0
+  },
+  {
+   "input": "3X80",
+   "expected": 240.0
+  },
+  {
+   "input": "6\u00d77",
+   "expected": 42.0
+  },
+  {
+   "input": "9\u00f73",
+   "expected": 3.0
+  },
+  {
+   "input": "100/3",
+   "expected": 33.3333333333
+  },
+  {
+   "input": "0.1+0.2",
+   "expected": 0.3
+  },
+  {
+   "input": "-5+2",
+   "expected": -3.0
+  },
+  {
+   "input": "5*-2",
+   "expected": -10.0
+  },
+  {
+   "input": "5--2",
+   "expected": 7.0
+  },
+  {
+   "input": "--5",
+   "expected": 5.0
+  },
+  {
+   "input": "1500+2000*3-500/2",
+   "expected": 7250.0
+  },
+  {
+   "input": " 7 + 8 ",
+   "expected": 15.0
+  },
+  {
+   "input": "12+",
+   "expected": 12.0
+  },
+  {
+   "input": "12*",
+   "expected": 12.0
+  },
+  {
+   "input": "12+-",
+   "expected": 12.0
+  },
+  {
+   "input": "-",
+   "expected": null
+  },
+  {
+   "input": "+",
+   "expected": null
+  },
+  {
+   "input": "*3",
+   "expected": null
+  },
+  {
+   "input": "5**2",
+   "expected": null
+  },
+  {
+   "input": "5/0",
+   "expected": null
+  },
+  {
+   "input": "5/0.5",
+   "expected": 10.0
+  },
+  {
+   "input": "(2)",
+   "expected": null
+  }
+ ],
  "discountFactor": [
   {
    "input": "",
@@ -95,11 +233,23 @@
   },
   {
    "input": "5-3",
-   "expected": 1.0
+   "expected": 0.98
   },
   {
    "input": "+-",
    "expected": 1.0
+  },
+  {
+   "input": "100/3",
+   "expected": 0.6666666666669999
+  },
+  {
+   "input": "10*2+5",
+   "expected": 0.76
+  },
+  {
+   "input": "5/0+10",
+   "expected": 0.9
   }
  ],
  "parseUserDate": [

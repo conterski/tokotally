@@ -23,6 +23,7 @@ sys.path.insert(0, DESKTOP)
 from backend.constants import PRICE_MULTIPLIER          # noqa: E402
 from backend.dates import format_date_display, parse_user_date  # noqa: E402
 from backend.discounts import discount_factor           # noqa: E402
+from backend.expression import evaluate                 # noqa: E402
 from backend.money import PPN_RATE, line_total, sale_total  # noqa: E402
 from backend.money import PPN_RATE, sale_total          # noqa: E402
 
@@ -32,6 +33,16 @@ DISCOUNTS = [
     # Negative percents: a surcharge rather than a discount, plus the
     # malformed shapes the field allows on the way to a valid one.
     "-10", "-12,5", "-10+5", "10+-5", "-10+-5", "-", "--", "5-3", "+-",
+    # Each link may be a sum of its own.
+    "100/3", "10*2+5", "5/0+10",
+]
+
+# What a number field may hold, sums that can't be done included.
+SUMS = [
+    "", "5", "-3", "12,5", "1.5.2", "abc", "1 2", "2+3", "10-4-3", "2+3*4",
+    "20/4/5", "3*80", "3x80", "3X80", "6×7", "9÷3", "100/3", "0.1+0.2",
+    "-5+2", "5*-2", "5--2", "--5", "1500+2000*3-500/2", " 7 + 8 ", "12+",
+    "12*", "12+-", "-", "+", "*3", "5**2", "5/0", "5/0.5", "(2)",
 ]
 
 DATES = [
@@ -68,6 +79,7 @@ SALES = [
 def main() -> int:
     fixture = {
         "priceMultiplier": PRICE_MULTIPLIER,
+        "evaluate": [{"input": t, "expected": evaluate(t)} for t in SUMS],
         "discountFactor": [
             {"input": t, "expected": discount_factor(t)} for t in DISCOUNTS
         ],

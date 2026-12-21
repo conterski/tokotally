@@ -82,13 +82,11 @@
       <symbol id="i-tri" viewBox="0 0 24 24">
         <path d="M12 7.5 20 17H4z" />
       </symbol>
-      <symbol id="i-dots" viewBox="0 0 24 24">
-        <circle cx="5" cy="12" r="2" />
-        <circle cx="12" cy="12" r="2" />
-        <circle cx="19" cy="12" r="2" />
-      </symbol>
       <symbol id="i-lock" viewBox="0 0 24 24">
         <path d="M7 10V7a5 5 0 0 1 10 0v3h1a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h1Zm2.5 0h5V7a2.5 2.5 0 0 0-5 0v3Z" />
+      </symbol>
+      <symbol id="i-pencil" viewBox="0 0 24 24">
+        <path d="M3 17.2V21h3.8L17.9 9.9l-3.8-3.8L3 17.2ZM20.7 7a1 1 0 0 0 0-1.4L18.4 3.3a1 1 0 0 0-1.4 0l-1.8 1.8 3.8 3.8L20.7 7Z" />
       </symbol>
       <symbol id="i-trash" viewBox="0 0 24 24">
         <path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z" />
@@ -374,6 +372,7 @@
           placeholder="Log name"
           autocomplete="off"
         />
+        <p class="sheet__error hidden" id="nameError" role="alert"></p>
         <div class="sheet__actions">
           <button class="btn" type="button" id="nameCancel">Cancel</button>
           <button class="btn btn--accent" type="submit" id="nameSave">Save</button>

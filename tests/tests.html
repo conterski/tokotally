@@ -37,6 +37,7 @@
         ppnLabel,
         PPN_RATE,
         parseField,
+        evaluate,
         parseUserDate,
         effectiveDate,
         formatTime,
@@ -44,7 +45,12 @@
         todayIso,
       } from '../js/core.js';
       import { Database } from '../js/db.js';
-      import { SettingsStore } from '../js/store.js';
+      import {
+        LedgerStore,
+        LogsStore,
+        SaleStore,
+        SettingsStore,
+      } from '../js/store.js';
 
       const out = document.getElementById('out');
       let pass = 0;
@@ -150,6 +156,11 @@
       check(g, 'formatMoney with no symbol', formatMoney(1250000, 3, ''), '1.250.000,000');
 
       // --- field parsing (comma as decimal separator) --------------------
+      g = group(`evaluate (${fixture.evaluate.length} cases from Python)`);
+      for (const c of fixture.evaluate) {
+        check(g, `evaluate(${JSON.stringify(c.input)})`, evaluate(c.input), c.expected);
+      }
+
       g = group('parseField');
       check(g, "parseField('12,5')", parseField('12,5'), 12.5);
       check(g, "parseField('12.5')", parseField('12.5'), 12.5);
@@ -292,6 +303,108 @@
         back[0].ppnRate, 0.11);
       check(g, 'and its PPN-inclusive total', back[0].total, 1827060);
       check(g, 'a sale with no rate restores as untaxed', back[1].ppnRate, 0);
+      // Closed first: an open connection holds up the delete, and with it
+      // the next open of the same name.
+      probe._db.close();
+      await wipe();
+
+      g = group('log names and an edit in progress');
+      const db = await Database.open(PROBE);
+      const settings = new SettingsStore(db, {});
+      const ledger = new LedgerStore(db);
+      const logs = await LogsStore.create(db, ledger);
+      const sale = new SaleStore(ledger, settings);
+      let cancelled = [];
+      sale.on('editCancelled', (seq) => cancelled.push(seq));
+
+      await logs.createLog('');              // Log 2
+      const second = logs.currentLogId;
+      await logs.createLog('');              // Log 3
+      await logs.deleteLog(second);          // counting would say "Log 3"
+      await logs.createLog('');
+      check(g, 'a default name skips one in use', logs.currentLogName, 'Log 4');
+      await logs.createLog(' log 4 ');
+      check(g, 'a name in use is not created twice', logs.count, 3);
+      await logs.renameLog(logs.currentLogId, 'LOG 1');
+      check(g, 'nor taken by a rename', logs.currentLogName, 'Log 4');
+      await logs.renameLog(logs.currentLogId, 'LOG 4');
+      check(g, 'a log may change its own capitals', logs.currentLogName, 'LOG 4');
+
+      // A logged sale open for editing, with a new one parked behind it.
+      const startEdit = async () => {
+        await ledger.logSale(100000, [{ qty: 1, price: 100, discount: '' }], '');
+        sale.items = [{ qty: 1, price: 7, discount: '' }];
+        await sale.beginEdit(ledger.count - 1);
+        cancelled = [];
+      };
+      const home = logs.currentLogId;
+      const other = logs.logs.find((l) => l.id !== home).id;
+      const leaving = [
+        ['switching log', () => logs.selectLog(other)],
+        ['deleting a sale', () => ledger.deleteSale(ledger.count - 1)],
+        ['clearing the log', () => ledger.clearLog()],
+        ['deleting the log', () => logs.deleteLog(home)],
+      ];
+      for (const [how, leave] of leaving) {
+        await logs.selectLog(home);
+        await startEdit();
+        await leave();
+        check(g, `${how} ends the edit`, sale.editing, false);
+        check(g, `${how} says so`, cancelled.length, 1);
+        check(g, `${how} brings the parked sale back`, sale.items[0].price, 7);
+      }
+
+      await startEdit();
+      await ledger.logSale(200000, [], '');
+      await ledger.deleteSale(ledger.count - 1);
+      check(g, 'deleting a different sale keeps the edit', sale.editing, true);
+      sale.cancelEdit();
+
+      g = group('a Qty typed as a sum');
+      sale.clearEntry();
+      sale.setQtyText(0, '.05x.07x4');
+      check(g, 'counts as its answer', sale.items[0].qty, 0.014);
+      check(g, 'keeps the text', sale.items[0].qtyText, '.05x.07x4');
+      sale.setQtyText(0, '2,5');
+      check(g, 'a plain number keeps none', 'qtyText' in sale.items[0], false);
+      sale.setQtyText(0, '.05x.07x4');
+      sale.setPrice(0, 1000);
+      await sale.completeSale();
+      const logged = ledger.rows[ledger.count - 1];
+      check(g, 'logged with the sale',
+        (await db.getLineItems(logged.id))[0].qtyText, '.05x.07x4');
+      await sale.beginEdit(ledger.count - 1);
+      check(g, 'and back when reopened', sale.items[0].qtyText, '.05x.07x4');
+      await sale.completeSale();
+      check(g, 'still there after saving',
+        (await db.getLineItems(logged.id))[0].qtyText, '.05x.07x4');
+      await ledger.deleteSale(ledger.count - 1);
+      await ledger.undoRemove();
+      check(g, 'and after undoing a delete',
+        (await db.getLineItems(logged.id))[0].qtyText, '.05x.07x4');
+
+      g = group('undoing a deleted log');
+      await logs.createLog('Keep');
+      const keep = logs.currentLogId;
+      await ledger.logSale(100000, [{ qty: 2, price: 50, discount: '' }], '');
+      const order = () => logs.logs.map((l) => l.id).join();
+      const before = order();
+      await logs.deleteLog(keep);          // the active one
+      await logs.undoDeleteLog();
+      check(g, 'it returns to its place', order(), before);
+      check(g, 'and is active again', logs.currentLogId, keep);
+      check(g, 'with its sale', ledger.runningTotal, 100000);
+      check(g, 'and that sale\'s lines',
+        (await db.getLineItems(ledger.rows[0].id))[0].qty, 2);
+      await logs.undoDeleteLog();
+      check(g, 'a second undo adds nothing', order(), before);
+      await logs.selectLog(logs.logs[0].id);
+      const elsewhere = logs.currentLogId;
+      await logs.deleteLog(keep);          // not the active one
+      await logs.undoDeleteLog();
+      check(g, 'undoing another log leaves the active one',
+        logs.currentLogId, elsewhere);
+      db._db.close();
       await wipe();
 
       document.getElementById('summary').replaceChildren(

@@ -8,7 +8,7 @@
  * the remove control is always visible, because there is no hover.
  */
 
-import { PRICE_MULTIPLIER, parseField } from '../core.js';
+import { PRICE_MULTIPLIER, evaluate, parseField } from '../core.js';
 import { el, icon } from './common.js';
 import { tweenNumber } from './tween.js';
 
@@ -22,15 +22,16 @@ const AREA = { [COL.QTY]: 'qty', [COL.PRICE]: 'price', [COL.DISC]: 'disc' };
 // Ported from EditField.qml's validators. QML anchors a
 // RegularExpressionValidator implicitly; here the anchors are explicit.
 const RE = {
-  // Discount: digits, separators, '+' (the chain) and '-' for a
-  // negative percent, which reads as a surcharge.
-  chain: /^[0-9.,+\-\s]*$/,
-  // Qty: an optional leading '-' (returns/refunds) plus the optional
-  // "3*80" / "3x80" shorthand for a whole line in one field.
-  combined: /^-?[0-9]*[.,]?[0-9]*\s*[*xX]?\s*[0-9]*[.,]?[0-9]*$/,
-  // Price: digits with one optional decimal separator.
-  plain: /^[0-9]*[.,]?[0-9]*$/,
+  // Discount: a half-typed "1.2.3" is let through, and skipped by
+  // discountFactor.
+  chain: /^[0-9.,+\-*/xX×÷\s]*$/,
+  // Qty and Price take a sum: digits and any run of operators, with no
+  // number carrying two decimal separators.
+  sum: /^[0-9]*([.,][0-9]*)?([+\-*/xX×÷\s][0-9]*([.,][0-9]*)?)*$/,
 };
+
+// Text that needs no working out, and so stays exactly as typed.
+const PLAIN_NUMBER = /^\s*-?[0-9]*[.,]?[0-9]*\s*$/;
 
 const dateFmt = new Intl.DateTimeFormat('en-GB', {
   weekday: 'long',
@@ -69,6 +70,7 @@ export class SalePane {
     this.totalTween = tweenNumber((v) => {
       this.refs.grandTotal.textContent = this.settings.money(v);
       this.refs.tabSaleTotal.textContent = this.settings.money(v);
+      fitText(this.refs.grandTotal);
     });
     // The breakdown eases with the figure it explains.
     this.subtotalTween = tweenNumber((v) => {
@@ -81,6 +83,11 @@ export class SalePane {
 
   init() {
     const { sale, refs } = this;
+
+    // Refit when the room changes: the window, the phone's tabs, its pad.
+    new ResizeObserver(() => fitText(refs.grandTotal)).observe(
+      refs.grandTotal.parentElement
+    );
 
     refs.settingsBtn.addEventListener('click', () => this.onOpenSettings());
     refs.discBtn.addEventListener('click', () =>
@@ -126,6 +133,11 @@ export class SalePane {
       this.onToast(`Sale No. ${seqNo} updated`);
       this.focusCell(0, COL.QTY);
       this.refs.itemsScroll.scrollTop = 0;
+    });
+    sale.on('editCancelled', (seqNo) => {
+      // The sale left the ledger. Clear Log and Delete put their own Undo
+      // toast up right after this one, and say it there instead.
+      this.onToast(`Edit of sale No. ${seqNo} cancelled`);
     });
     sale.on('invalidDate', () => {
       // Completion was blocked by an unparseable date: send the user to
@@ -268,14 +280,14 @@ export class SalePane {
     const qty = this.buildField({
       area: 'qty',
       placeholder: 'Qty',
-      value: item.qty !== 0 ? String(item.qty) : '',
-      pattern: RE.combined,
+      value: item.qtyText || (item.qty !== 0 ? String(item.qty) : ''),
+      pattern: RE.sum,
     });
     const price = this.buildField({
       area: 'price',
       placeholder: 'Price/Unit',
       value: item.price !== 0 ? String(item.price) : '',
-      pattern: RE.plain,
+      pattern: RE.sum,
     });
     const disc = this.buildField({
       area: 'disc',
@@ -314,7 +326,8 @@ export class SalePane {
     // Muted while the Qty is still the untouched default 1; solid once
     // the user commits it or the value is anything else.
     const syncQtyTone = () => {
-      const tentative = !this.confirmed.has(item) && Number(item.qty) === 1;
+      const tentative =
+        !this.confirmed.has(item) && !item.qtyText && Number(item.qty) === 1;
       qty.classList.toggle('input--tentative', tentative);
     };
     syncQtyTone();
@@ -332,19 +345,7 @@ export class SalePane {
     // --- input handling ---------------------------------------------
     qty.addEventListener('input', () => {
       this.confirmed.add(item);
-      const text = qty.value;
-      const m = text.match(/^(.*?)[*xX](.*)$/);
-      if (m) {
-        // "3*80" shorthand: split into qty + price and mirror the price
-        // into its own field. An empty qty part means 1, as the pre-fill does.
-        const q = m[1].trim() === '' ? 1 : parseField(m[1]);
-        const p = parseField(m[2]);
-        this.sale.setQty(index, q);
-        this.sale.setPrice(index, p);
-        setValue(price, p !== 0 ? String(p) : '');
-      } else {
-        this.sale.setQty(index, parseField(text));
-      }
+      this.sale.setQtyText(index, qty.value);
       syncQtyTone();
     });
 
@@ -359,6 +360,14 @@ export class SalePane {
 
     price.addEventListener('focus', syncHint);
     price.addEventListener('blur', syncHint);
+    // A sum in Price becomes its answer on the way out of the field (one
+    // in Qty stays as typed). Switching to another window blurs it but
+    // leaves it focused: that isn't leaving.
+    price.addEventListener('blur', () => {
+      if (document.activeElement !== price) collapse(price);
+    });
+    // The number pad moving on (see Numpad.setTarget).
+    price.addEventListener('leave', () => collapse(price));
 
     // Selecting on focus lets a click or Tab overtype the value straight
     // away, matching EditField's selectAll().
@@ -480,18 +489,11 @@ export class SalePane {
    * inherits it.
    */
   enterRowFlow(ctx) {
-    const { index, col, isLast, item, qty, price } = ctx;
+    const { index, col, isLast, item, price } = ctx;
 
     if (col === COL.QTY) {
       this.confirmed.add(item);
-      if (/[*xX]/.test(qty.value)) {
-        // The shorthand line is complete: tidy Qty back to just the
-        // number and jump to the next line.
-        setValue(qty, String(qty.value).split(/[*xX]/)[0].trim());
-        this.advance(index);
-      } else {
-        this.focusCell(index, COL.PRICE);
-      }
+      this.focusCell(index, COL.PRICE);
       return;
     }
 
@@ -623,10 +625,6 @@ export class SalePane {
         return;
       }
       this.confirmed.add(item);
-      if (/[*xX]/.test(qty.value)) {
-        // The shorthand filled a price too; tidy Qty back to the number.
-        setValue(qty, String(qty.value).split(/[*xX]/)[0].trim());
-      }
       // Append unconditionally: no price exists yet during this pass.
       this.sale.appendRowAfter(index);
       this.focusCell(index + 1, COL.QTY);
@@ -738,7 +736,27 @@ function prefersReducedMotion() {
 }
 
 /** Set an input's text and keep its rollback snapshot in step. */
+/** Shrink a one-line figure until it fits its box; full size when it can. */
+function fitText(node) {
+  node.style.fontSize = '';
+  if (node.scrollWidth <= node.clientWidth) return;
+  const full = parseFloat(getComputedStyle(node).fontSize);
+  let size = Math.floor((full * node.clientWidth) / node.scrollWidth);
+  node.style.fontSize = `${size}px`;
+  // Text doesn't scale quite linearly, so step down past any remainder.
+  while (node.scrollWidth > node.clientWidth && size > 10) {
+    node.style.fontSize = `${--size}px`;
+  }
+}
+
 function setValue(input, text) {
   input.value = text;
   input.dataset.prev = text;
+}
+
+/** Swap a finished sum for its answer, as a calculator does. */
+function collapse(field) {
+  if (PLAIN_NUMBER.test(field.value)) return;
+  const n = evaluate(field.value);
+  if (n !== null) setValue(field, String(n));
 }

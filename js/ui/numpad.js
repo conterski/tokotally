@@ -19,7 +19,7 @@
 
 import { el, icon } from './common.js';
 
-// 4x4: digits in the classic phone arrangement, utilities down the right.
+// 4x4: digits in the classic phone arrangement, operators down the right.
 const LAYOUT = [
   { label: '7', area: 'k7', ch: '7' },
   { label: '8', area: 'k8', ch: '8' },
@@ -28,10 +28,13 @@ const LAYOUT = [
   { label: '4', area: 'k4', ch: '4' },
   { label: '5', area: 'k5', ch: '5' },
   { label: '6', area: 'k6', ch: '6' },
-  // One cell, two triangular keys: + upper-right, − lower-left. Both are
-  // always present; whichever the focused field would refuse greys out.
-  { label: '+', area: 'ctx', ch: '+', half: 'plus', util: true, aria: 'Plus' },
-  { label: '−', area: 'ctx', ch: '-', half: 'minus', util: true, aria: 'Minus' },
+  // Two cells of two triangular keys each: + and × upper-right, − and ÷
+  // lower-left. All are always present; whichever the focused field would
+  // refuse greys out.
+  { label: '+', area: 'ctx', ch: '+', split: 'upper', id: 'plus', aria: 'Plus' },
+  { label: '−', area: 'ctx', ch: '-', split: 'lower', id: 'minus', aria: 'Minus' },
+  { label: '×', area: 'mul', ch: '×', split: 'upper', id: 'times', aria: 'Times' },
+  { label: '÷', area: 'mul', ch: '÷', split: 'lower', id: 'divide', aria: 'Divide' },
   { label: '1', area: 'k1', ch: '1' },
   { label: '2', area: 'k2', ch: '2' },
   { label: '3', area: 'k3', ch: '3' },
@@ -54,11 +57,7 @@ const NAV = [
   { dir: 'right', rotate: 90, aria: 'Next field' },
 ];
 
-// The two signs, and where each sits in the split cell.
-const SIGN_KEYS = [
-  ['plus', '+'],
-  ['minus', '-'],
-];
+const SIGN_KEYS = LAYOUT.filter((key) => key.split);
 
 /** What the field would hold if `ch` were typed at the caret. */
 function textWithInsert(field, ch) {
@@ -80,6 +79,24 @@ function accepted(field, text) {
 }
 
 const FIELD_SELECTOR = '.item-row .input';
+
+/** How wide `text` draws inside a field styled like `style`. */
+function textWidth(text, style) {
+  if (!text) return 0;
+  const probe = el('span', { text });
+  Object.assign(probe.style, {
+    position: 'absolute',
+    visibility: 'hidden',
+    whiteSpace: 'pre',
+    font: style.font,
+    fontVariantNumeric: style.fontVariantNumeric,
+    letterSpacing: style.letterSpacing,
+  });
+  document.body.append(probe);
+  const width = probe.getBoundingClientRect().width;
+  probe.remove();
+  return width;
+}
 
 export class Numpad {
   constructor({ container, app, toggle, enabled, onLayoutChange }) {
@@ -146,11 +163,28 @@ export class Numpad {
     // keyboard — and with every move of the caret itself, which a tap or
     // the navigation strip can do without changing a character.
     document.addEventListener('input', (e) => {
-      if (e.target === this.field) this.renderSignKeys();
+      if (e.target !== this.field) return;
+      this.renderSignKeys();
+      this.renderMark();
     });
     document.addEventListener('selectionchange', () => {
-      if (document.activeElement === this.field) this.renderSignKeys();
+      if (document.activeElement !== this.field) return;
+      this.renderSignKeys();
+      this.renderMark();
     });
+    // A tap moves the caret after the focus events have run, and a long
+    // value or a turned phone shifts the text under it.
+    document.addEventListener('click', (e) => {
+      if (e.target === this.field) this.renderMark();
+    });
+    document.addEventListener(
+      'scroll',
+      (e) => {
+        if (e.target === this.field) this.renderMark();
+      },
+      true
+    );
+    window.addEventListener('resize', () => this.renderMark());
 
     this.renderToggle();
   }
@@ -195,14 +229,14 @@ export class Numpad {
     const splits = new Map();
     for (const key of LAYOUT) {
       const classes = ['np-key'];
-      if (key.half) classes.push('np-split__half', `np-split__half--${key.half}`);
+      if (key.split) classes.push('np-split__half', `np-split__half--${key.split}`);
       else if (key.util) classes.push('np-key--util');
       if (key.enter) classes.push('np-key--enter');
       const button = el('button', {
         class: classes.join(' '),
         type: 'button',
         tabindex: '-1',
-        style: key.half ? false : `grid-area: ${key.area}`,
+        style: key.split ? false : `grid-area: ${key.area}`,
         text: key.label,
         'aria-label': key.aria || key.label,
       });
@@ -210,9 +244,9 @@ export class Numpad {
       // on press and the caret (and the whole Enter flow) would be lost.
       button.addEventListener('pointerdown', (e) => e.preventDefault());
       button.addEventListener('click', () => this.press(key));
-      this.keys.set(key.half || key.area, button);
+      this.keys.set(key.id || key.area, button);
 
-      if (!key.half) {
+      if (!key.split) {
         pad.append(button);
         continue;
       }
@@ -243,6 +277,7 @@ export class Numpad {
     const at = direction === 'left' ? 0 : field.value.length;
     field.setSelectionRange(at, at);
     this.sendKey(field, direction === 'left' ? 'ArrowLeft' : 'ArrowRight');
+    this.renderMark(); // at the last field there is nowhere to move to
   }
 
   sendKey(field, key, extra = {}) {
@@ -266,28 +301,63 @@ export class Numpad {
    */
   attach(field) {
     if (!this.enabled || !field) return;
-    this.field = field;
+    this.setTarget(field);
     this.lastField = field;
 
     this.renderSignKeys();
 
     // The list just got shorter; setOpen keeps the focused row in view.
     this.setOpen(true);
+    this.renderMark();
+    // Again once the focus handlers have settled the selection.
+    setTimeout(() => this.renderMark(), 0);
+  }
+
+  /**
+   * Move the pad, and the outline that says where it types, to `field`.
+   *
+   * The outline and cursor are drawn here because iOS shows neither for a
+   * field it declined to focus, while the keys still write into it.
+   */
+  setTarget(field) {
+    // Told here as well as by `blur`, which a field iOS never focused
+    // does not get.
+    if (field !== this.field) this.field?.dispatchEvent(new Event('leave'));
+    this.field?.classList.remove('input--target', 'input--selected');
+    this.field = field;
+    field?.classList.add('input--target');
+  }
+
+  /** Place the drawn cursor, or the band over selected text. */
+  renderMark() {
+    const field = this.field;
+    if (!field?.isConnected) return;
+    const start = field.selectionStart ?? field.value.length;
+    const end = field.selectionEnd ?? start;
+    const style = getComputedStyle(field);
+    const x =
+      parseFloat(style.paddingLeft) +
+      textWidth(field.value.slice(0, start), style) -
+      field.scrollLeft;
+    const width =
+      start === end ? 2 : textWidth(field.value.slice(start, end), style);
+    field.classList.toggle('input--selected', start !== end);
+    const max = Math.max(0, field.clientWidth - 2);
+    field.style.setProperty('--mark-x', `${Math.max(0, Math.min(x, max))}px`);
+    field.style.setProperty('--mark-w', `${width}px`);
   }
 
   /**
    * Grey out a sign this field would not take where the caret is.
    *
    * Asked of the field's own pattern, so a live key always inserts and a
-   * grey one never would: on Qty the minus is live only at the start
-   * (a leading minus being a return), on Price neither sign is, and a
-   * discount chain takes both.
+   * grey one never would.
    */
   renderSignKeys() {
     const field = this.field;
     if (!field) return;
-    for (const [name, ch] of SIGN_KEYS) {
-      const button = this.keys.get(name);
+    for (const { id, ch } of SIGN_KEYS) {
+      const button = this.keys.get(id);
       if (button) {
         button.disabled = !accepted(field, textWithInsert(field, ch));
       }
@@ -295,7 +365,7 @@ export class Numpad {
   }
 
   detach() {
-    this.field = null;
+    this.setTarget(null);
     this.setOpen(false);
   }
 

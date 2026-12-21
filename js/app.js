@@ -111,7 +111,8 @@ function shortcutRows(entryFlow) {
     ...enter,
     ['Ctrl+Enter', 'Complete the sale from anywhere'],
     ['Qty heading', 'Lock Qty to 1, so entry goes price to price'],
-    ['3 * 80', 'Quantity × price in one field (also 3x80)'],
+    ['+  −  *  /', 'Calculate in any number field: 1500*2+250'],
+    ['.05x.07x4', 'A sum in Qty stays as typed'],
     ['↑  ↓', 'Move between line rows'],
     ['←  →', 'Move between Qty and Price at a field edge'],
     ['Tab', 'Next field'],
@@ -149,6 +150,11 @@ async function main() {
     refs,
     onToast: showToast,
     onBackToSale: () => salePane.focusEntryQty(),
+    onEditStarted: () => {
+      showView('sale');
+      // After the switch: a field in a hidden pane can't be focused.
+      salePane.focusEntryQty();
+    },
   });
   const drawer = new SettingsDrawer({
     settings,
@@ -283,15 +289,16 @@ function wireHelp() {
   });
 }
 
-/** Phone-only pane switcher. */
+/** Phone-only: which pane is on screen. A wide window shows both. */
+function showView(view) {
+  refs.app.dataset.view = view;
+  refs.tabSale.classList.toggle('tab--on', view === 'sale');
+  refs.tabLedger.classList.toggle('tab--on', view === 'ledger');
+}
+
 function wireTabs() {
   for (const tab of [refs.tabSale, refs.tabLedger]) {
-    tab.addEventListener('click', () => {
-      const view = tab.dataset.view;
-      refs.app.dataset.view = view;
-      refs.tabSale.classList.toggle('tab--on', view === 'sale');
-      refs.tabLedger.classList.toggle('tab--on', view === 'ledger');
-    });
+    tab.addEventListener('click', () => showView(tab.dataset.view));
   }
 }
 

@@ -29,7 +29,7 @@
   /* --- line-item table columns -------------------------------------- */
   /* Shared by the sale header and every row so the two line up exactly. */
   --col-num: calc(18px * var(--scale));
-  --col-qty: calc(56px * var(--scale));
+  --col-qty: calc(96px * var(--scale));
   --col-mult: calc(12px * var(--scale));
   --col-price: calc(104px * var(--scale));
   --col-disc: calc(64px * var(--scale));

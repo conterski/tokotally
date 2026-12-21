@@ -145,10 +145,18 @@ sale pane tells the pad directly when it moves focus rather than relying
 on the focus event alone, since iOS is choosy about honouring a
 programmatic `focus()` outside a user gesture.
 
+## Sums in fields
+
+Qty and Price/Unit take any run of `+ - * /` (also `x`, `×`, `÷`), with
+`*` and `/` worked before `+` and `-`; there are no brackets. A sum in Qty
+stays as typed (`.05x.07x4` counts as 0.014) and is saved with the sale;
+in Price it becomes its answer when you leave the field. In a discount
+chain `+` starts the next link, and each link may be a sum of its own. The number pad has `+ − × ÷`.
+
 ## Keyboard
 
 `Ctrl+Enter` completes the sale from anywhere, arrows move around the
-grid, `3*80` types a whole line in one field, `Esc` clears with undo,
+grid, `Esc` clears with undo,
 and `?` or `F1` shows the cheatsheet.
 
 What `Enter` does depends on **Settings → Entry flow**:
@@ -178,7 +186,7 @@ locked, the Qty cells can't be selected and everything that would go to
 one goes to the Price instead, so `Enter` walks price to price (line 1
 still stops at its Discount when discounts are on). A line that already
 has another quantity keeps it, so locking never changes a total. Unlock
-to type a return (negative Qty) or the `3*80` shorthand. The lock is
+to type a return (negative Qty) or a sum. The lock is
 remembered between visits. On a phone the heading row shows just this
 button.
 

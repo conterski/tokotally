@@ -263,8 +263,8 @@ button {
 
 .numpad__keys {
   display: grid;
-  /* The right-hand column (backspace, sign, Enter) is 20% narrower than
-     an even quarter — 3/15 of the width instead of 1/4 — and the three
+  /* The right-hand column (backspace, operators, Enter) is 20% narrower
+     than an even quarter — 3/15 of the width instead of 1/4 — and the three
      digit columns share what it gives up. */
   grid-template-columns: 4fr 4fr 4fr 3fr;
   /* 0 takes the wide left slot with the decimal point beside it, the
@@ -272,12 +272,11 @@ button {
   grid-template-areas:
     'k7 k8 k9  bs'
     'k4 k5 k6  ctx'
-    'k1 k2 k3  ent'
+    'k1 k2 k3  mul'
     'k0 k0 dot ent';
   /* Every row exactly one key tall. Without this the rows size to their
      content, and a single taller cell — the split sign key was one —
-     stretches the whole row out of step with the rest. Enter spans two
-     rows and picks up both plus the gap on its own. */
+     stretches the whole row out of step with the rest. */
   grid-template-rows: repeat(4, var(--np-key-h));
   gap: var(--space-xs);
   max-width: 520px;
@@ -314,8 +313,8 @@ button {
   opacity: 0.3;
 }
 
-/* The sign key is two triangles sharing one cell: + upper-right, −
-   lower-left, divided top-left to bottom-right. clip-path clips
+/* An operator key is two triangles sharing one cell: + or × upper-right,
+   − or ÷ lower-left, divided top-left to bottom-right. clip-path clips
    hit-testing as well as paint, so each half only answers taps inside
    its own triangle. */
 .np-split {
@@ -359,14 +358,14 @@ button {
 
 /* The 2px inset on each polygon leaves a hairline of the pad showing
    between them — that gap is the dividing line. */
-.np-split__half--plus {
+.np-split__half--upper {
   -webkit-clip-path: polygon(2px 0, 100% 0, 100% calc(100% - 2px));
   clip-path: polygon(2px 0, 100% 0, 100% calc(100% - 2px));
   align-items: flex-start;
   justify-content: flex-end;
 }
 
-.np-split__half--minus {
+.np-split__half--lower {
   -webkit-clip-path: polygon(0 2px, 0 100%, calc(100% - 2px) 100%);
   clip-path: polygon(0 2px, 0 100%, calc(100% - 2px) 100%);
   align-items: flex-end;
@@ -698,6 +697,34 @@ button {
   font-size: var(--font-md);
 }
 
+/* The field the number pad types into (js/ui/numpad.js). Its outline and
+   cursor are drawn here, not left to :focus and the native caret: iOS shows
+   neither on a field it would not focus, though the pad still writes there. */
+.item-row .input.input--target {
+  --mark-ink: var(--accent);
+  border-color: var(--accent);
+  background-color: var(--surface-alt);
+  background-image: linear-gradient(var(--mark-ink), var(--mark-ink));
+  background-repeat: no-repeat;
+  background-position: var(--mark-x, -9px) center;
+  background-size: var(--mark-w, 2px) 1.3em;
+  caret-color: transparent; /* never two cursors */
+  animation: caret-blink 1.1s step-end infinite;
+}
+
+/* Selected text, which the next key will replace: a steady band. */
+.item-row .input.input--target.input--selected {
+  --mark-ink: color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--text-primary); /* a muted default "1" vanishes on the band */
+  animation: none;
+}
+
+@keyframes caret-blink {
+  50% {
+    background-size: 0 0;
+  }
+}
+
 .item-row__hint {
   grid-area: hint;
   min-width: 0;
@@ -805,7 +832,10 @@ button {
   font-size: var(--font-total);
   font-weight: 600;
   line-height: 1.1;
-  /* The number shrinks to fit rather than running under the buttons. */
+  /* salepane.js shrinks a long figure to fit (fitText) rather than let it
+     run under the buttons; the height stays, so the bar doesn't jump. The
+     ellipsis is only for a box too narrow even for the smallest size. */
+  min-height: calc(var(--font-total) * 1.1);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -895,8 +925,8 @@ button {
 .log-row {
   position: relative;
   display: grid;
-  grid-template-columns: calc(84px * var(--scale)) 1fr calc(80px * var(--scale)) calc(24px * var(--scale));
-  gap: var(--space-md);
+  grid-template-columns: calc(64px * var(--scale)) minmax(0, 1fr) calc(76px * var(--scale)) auto;
+  gap: var(--space-sm);
   align-items: center;
   padding: 0 var(--space-sm);
   height: calc(48px * var(--scale));
@@ -967,26 +997,27 @@ button {
   font-size: calc(var(--font-sm) - 1px);
 }
 
-.log-row__more {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: calc(24px * var(--scale));
-  height: calc(24px * var(--scale));
+/* Edit and delete, always on show at the right of every sale. */
+.log-row__actions {
+  display: flex;
+}
+
+.log-row__action {
+  display: grid;
+  place-items: center;
+  width: calc(28px * var(--scale));
+  height: calc(28px * var(--scale));
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
-  opacity: 0;
-  transition: opacity var(--anim-fast), background-color var(--anim-fast);
 }
 
-.log-row:hover .log-row__more,
-.log-row__more:focus-visible,
-.log-row--menu-open .log-row__more {
-  opacity: 1;
-}
-
-.log-row__more:hover {
+.log-row__action:hover {
   background: var(--surface-alt);
+  color: var(--text-primary);
+}
+
+.log-row__action--danger:hover {
+  color: var(--danger);
 }
 
 .empty-state {
@@ -1063,6 +1094,49 @@ button {
 
 .menu__item--danger {
   color: var(--danger);
+}
+
+/* A row with its own buttons at the right (each log in the log picker):
+   the name takes what is left and elides. */
+.menu__row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.menu__row .menu__item {
+  flex: 1;
+  min-width: 0;
+}
+
+.menu__action {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: calc(34px * var(--scale));
+  height: calc(34px * var(--scale));
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+}
+
+.menu__action:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text-primary);
+}
+
+.menu__action--danger:hover:not(:disabled) {
+  color: var(--danger);
+}
+
+.menu__action:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.menu__icon {
+  width: calc(16px * var(--scale));
+  height: calc(16px * var(--scale));
+  fill: currentColor;
 }
 
 .menu__sep {
@@ -1157,6 +1231,12 @@ dialog.centered {
   color: var(--text-secondary);
   font-size: var(--font-sm);
   line-height: 1.5;
+}
+
+.sheet__error {
+  margin: var(--space-sm) 0 0;
+  color: var(--danger);
+  font-size: var(--font-sm);
 }
 
 .sheet__actions {
@@ -1311,10 +1391,6 @@ dialog.centered {
   font-size: calc(18px * var(--scale));
 }
 
-.icon--dots {
-  font-size: calc(16px * var(--scale));
-}
-
 .icon--cross {
   font-size: calc(10px * var(--scale));
 }
@@ -1427,9 +1503,10 @@ dialog.centered {
   }
 
   .qty-lock {
-    justify-self: stretch;
+    /* Its own size, not the column's: the column is wide for sums. */
     justify-content: center;
     gap: 2px;
+    min-width: 46px;
     min-height: 26px;
     padding: 0;
     font-size: 12px;
@@ -1448,7 +1525,7 @@ dialog.centered {
   .colhead,
   .item-row {
     grid-template-columns:
-      auto minmax(32px, 46px) auto minmax(34px, 1fr)
+      auto minmax(32px, 1fr) auto minmax(34px, 1fr)
       minmax(32px, 44px) minmax(11ch, max-content) 26px;
     grid-template-areas: 'num qty mult price disc tot remove';
     gap: 0 var(--space-xs);
@@ -1463,7 +1540,7 @@ dialog.centered {
   .app[data-discounts='off'] .colhead,
   .app[data-discounts='off'] .item-row {
     grid-template-columns:
-      auto minmax(32px, 46px) auto minmax(34px, 1fr) 0
+      auto minmax(32px, 1fr) auto minmax(34px, 1fr) 0
       minmax(11ch, max-content) 26px;
   }
 
@@ -1506,17 +1583,16 @@ dialog.centered {
   }
 
   /* No hover on touch: the remove control is always reachable. */
-  .item-row__remove,
-  .log-row__more {
+  .item-row__remove {
     opacity: 1;
   }
 
-  /* Comfortable touch target for the ledger's row menu. (The line item's
-     remove control is sized with the one-line row rules below, where the
-     width budget is tight.) */
-  .log-row__more {
-    width: 32px;
-    height: 32px;
+  /* Comfortable touch targets for a sale's edit and delete. (The line
+     item's remove control is sized with the one-line row rules below,
+     where the width budget is tight.) */
+  .log-row__action {
+    width: 34px;
+    height: 36px;
   }
 
   /* The date and settings fields still use the system keyboard, so they
@@ -1561,7 +1637,9 @@ dialog.centered {
 
   /* --- ledger rows ------------------------------------------------ */
   .log-row {
-    grid-template-columns: minmax(0, auto) 1fr minmax(0, auto) 32px;
+    /* Fixed side columns: each row is its own grid, so "auto" would leave
+       the amounts ragged from row to row. */
+    grid-template-columns: 52px minmax(0, 1fr) 68px auto;
     gap: var(--space-sm);
     height: auto;
     padding: var(--space-sm) var(--space-xs);
@@ -1676,14 +1754,14 @@ dialog.centered {
   .colhead,
   .item-row {
     grid-template-columns:
-      auto minmax(28px, 38px) auto minmax(30px, 1fr)
+      auto minmax(28px, 1fr) auto minmax(30px, 1fr)
       minmax(28px, 38px) minmax(11ch, max-content) 24px;
   }
 
   .app[data-discounts='off'] .colhead,
   .app[data-discounts='off'] .item-row {
     grid-template-columns:
-      auto minmax(28px, 40px) auto minmax(32px, 1fr) 0
+      auto minmax(28px, 1fr) auto minmax(32px, 1fr) 0
       minmax(11ch, max-content) 24px;
   }
 
