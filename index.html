@@ -94,6 +94,9 @@
       <symbol id="i-print" viewBox="0 0 24 24">
         <path d="M19 8H5a3 3 0 0 0-3 3v6h4v4h12v-4h4v-6a3 3 0 0 0-3-3Zm-3 11H8v-5h8v5Zm3-7a1 1 0 1 1 0-2 1 1 0 0 1 0 2Zm-1-9H6v4h12V3Z" />
       </symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24">
+        <path d="M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z" />
+      </symbol>
       <symbol id="i-cross" viewBox="0 0 24 24">
         <path
           d="M18.3 5.7a1 1 0 0 0-1.4 0L12 10.6 7.1 5.7a1 1 0 1 0-1.4 1.4l4.9 4.9-4.9 4.9a1 1 0 1 0 1.4 1.4l4.9-4.9 4.9 4.9a1 1 0 0 0 1.4-1.4L13.4 12l4.9-4.9a1 1 0 0 0 0-1.4Z"
@@ -105,7 +108,7 @@
       <!-- ============================================================ -->
       <!-- sale pane                                                     -->
       <!-- ============================================================ -->
-      <section class="pane pane--sale" id="salePane" aria-label="Current sale">
+      <section class="pane pane--sale" aria-label="Current sale">
         <div class="topstrip">
           <div class="topstrip__titles">
             <div class="topstrip__title" id="saleTitle">TokoTally</div>
@@ -163,7 +166,7 @@
           <div class="grand">
             <div class="grand__text">
               <!-- Only shown while the sale is taxed; see data-ppn. -->
-              <div class="breakdown" id="breakdown">
+              <div class="breakdown">
                 <div class="breakdown__row">
                   <span>Subtotal</span>
                   <span id="subtotalValue">0</span>
@@ -208,12 +211,19 @@
       <!-- ============================================================ -->
       <!-- ledger pane                                                   -->
       <!-- ============================================================ -->
-      <section class="pane pane--ledger" id="ledgerPane" aria-label="Ledger">
+      <section class="pane pane--ledger" aria-label="Ledger">
         <div class="ledger-head">
-          <button class="log-picker" id="logPicker" aria-haspopup="menu">
-            <span class="log-picker__name" id="logName">Log 1</span>
-            <span class="log-picker__chev" aria-hidden="true">▾</span>
-          </button>
+          <!-- Kept together, so a long name gives way rather than sending
+               the + to a line of its own. -->
+          <div class="ledger-head__log">
+            <button class="log-picker" id="logPicker" aria-haspopup="menu">
+              <span class="log-picker__name" id="logName">Log 1</span>
+              <span class="log-picker__chev" aria-hidden="true">▾</span>
+            </button>
+            <button class="icon-btn" id="newLogBtn" aria-label="New log" title="New log">
+              <svg class="icon icon--plus" aria-hidden="true"><use href="#i-plus" /></svg>
+            </button>
+          </div>
           <div class="ledger-head__actions">
             <button class="btn btn--sm" id="copyBtn">Copy</button>
             <!-- Icons on phones, words at PC width (.btn__icon / .btn__label). -->
@@ -242,6 +252,10 @@
         <div class="scroll log-list" id="logScroll">
           <div id="logRows"></div>
           <div class="empty-state hidden" id="logEmpty">No sales logged yet</div>
+        </div>
+
+        <div class="undo-bar hidden" id="undoBar">
+          <button class="btn btn--sm" id="undoBtn">Undo</button>
         </div>
 
         <div class="ledger-foot">
@@ -330,7 +344,7 @@
         </div>
 
         <div class="setting">
-          <span class="setting__label muted" id="moneyPreview"></span>
+          <span class="setting__label" id="moneyPreview"></span>
         </div>
 
         <div class="setting">
@@ -375,7 +389,7 @@
         <p class="sheet__error hidden" id="nameError" role="alert"></p>
         <div class="sheet__actions">
           <button class="btn" type="button" id="nameCancel">Cancel</button>
-          <button class="btn btn--accent" type="submit" id="nameSave">Save</button>
+          <button class="btn btn--accent" type="submit">Save</button>
         </div>
       </form>
     </dialog>

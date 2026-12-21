@@ -379,7 +379,7 @@
       check(g, 'still there after saving',
         (await db.getLineItems(logged.id))[0].qtyText, '.05x.07x4');
       await ledger.deleteSale(ledger.count - 1);
-      await ledger.undoRemove();
+      await ledger.history.undo();
       check(g, 'and after undoing a delete',
         (await db.getLineItems(logged.id))[0].qtyText, '.05x.07x4');
 
@@ -400,9 +400,15 @@
       check(g, 'storage lists them in the new order',
         (await db.allTransactions(logs.currentLogId)).map((r) => r.total / 1000).join(),
         '40,10,30');
-      await ledger.undoRemove();
+      await ledger.history.undo();         // the move
+      check(g, 'a move is undone', numbered(), '1:10 3:30 4:40');
+      await ledger.history.undo();         // then the delete before it
       check(g, 'undoing a delete lands by its No.', numbered(),
-        '1:40 2:20 3:10 4:30');
+        '1:10 2:20 3:30 4:40');
+      await ledger.moveSale(3, 0);
+      await ledger.moveSale(2, 3);
+      await ledger.moveSale(3, 1);
+      check(g, 'and it moves again', numbered(), '1:40 2:20 3:10 4:30');
       await sale.beginEdit(3); // No. 4
       await ledger.moveSale(3, 0);
       check(g, 'the sale being edited takes its new No.', sale.editSeqNo, 1);
@@ -415,24 +421,25 @@
       await logs.selectLog(saleLogId);
 
       g = group('undoing a deleted log');
+      ledger.history.clear();              // only this group's steps
       await logs.createLog('Keep');
       const keep = logs.currentLogId;
       await ledger.logSale(100000, [{ qty: 2, price: 50, discount: '' }], '');
       const order = () => logs.logs.map((l) => l.id).join();
       const before = order();
       await logs.deleteLog(keep);          // the active one
-      await logs.undoDeleteLog();
+      await ledger.history.undo();
       check(g, 'it returns to its place', order(), before);
       check(g, 'and is active again', logs.currentLogId, keep);
       check(g, 'with its sale', ledger.runningTotal, 100000);
       check(g, 'and that sale\'s lines',
         (await db.getLineItems(ledger.rows[0].id))[0].qty, 2);
-      await logs.undoDeleteLog();
+      await ledger.history.undo();
       check(g, 'a second undo adds nothing', order(), before);
       await logs.selectLog(logs.logs[0].id);
       const elsewhere = logs.currentLogId;
       await logs.deleteLog(keep);          // not the active one
-      await logs.undoDeleteLog();
+      await ledger.history.undo();
       check(g, 'undoing another log leaves the active one',
         logs.currentLogId, elsewhere);
 
@@ -447,10 +454,69 @@
       check(g, 'saving twice keeps the parked sale', sale.items[0].price, 9);
       sale.clearEntry();                   // its toast offers Undo
       await sale.beginEdit(0);
-      sale.restoreEntry();                 // pressed with the sale open
+      await ledger.history.undo();         // pressed with the sale open
       check(g, 'Undo leaves the edited sale alone', sale.items[0].price, 5);
       sale.cancelEdit();
       check(g, 'and the cleared lines are back', sale.items[0].price, 9);
+
+      g = group('the last five actions');
+      const beforeHistory = logs.currentLogId;
+      await logs.createLog('History');
+      const history = ledger.history;
+      const nos = () => ledger.rows.map((r) => r.seqNo).join();
+      for (let i = 1; i <= 7; i += 1) {
+        await ledger.logSale(i * 1000, [{ qty: 1, price: i, discount: '' }], '');
+      }
+      for (let i = 0; i < 6; i += 1) await ledger.deleteSale(0);
+      check(g, 'only five are kept', history.count, 5);
+      await Promise.all([history.undo(), history.undo()]);
+      check(g, 'two quick presses both work', nos(), '5,6,7');
+      while (history.count) await history.undo();
+      check(g, 'the sixth is gone', nos(), '2,3,4,5,6,7');
+      check(g, 'and nothing more', await history.undo(), '');
+
+      await ledger.clearLog();
+      await ledger.logSale(5000, [{ qty: 1, price: 5, discount: '' }], '');
+      const said = await history.undo();
+      check(g, 'a sale logged since moves past them', nos(), '2,3,4,5,6,7,8');
+      check(g, 'and says so', said.includes('renumbered'), true);
+      check(g, 'in storage too',
+        (await db.allTransactions(logs.currentLogId)).map((r) => r.seqNo).join(),
+        '2,3,4,5,6,7,8');
+
+      const historyLog = logs.currentLogId;
+      await ledger.moveSale(6, 0);
+      await ledger.deleteSale(6);
+      await logs.createLog('Elsewhere');
+      const stored = async () =>
+        (await db.allTransactions(historyLog)).map((r) => r.total / 1000).join();
+      await history.undo();
+      await history.undo();
+      check(g, 'undo reaches a log not on screen', await stored(), '2,3,4,5,6,7,5');
+      check(g, 'without opening it', ledger.count, 0);
+
+      const elsewhereId = logs.currentLogId;
+      await logs.deleteLog(elsewhereId);
+      await logs.createLog('Elsewhere');
+      const newer = logs.currentLogId;
+      await history.undo();
+      check(g, 'a restored log leaves a newer one its name',
+        logs.logs.filter((l) => l.name.startsWith('Elsewhere')).map((l) => l.name).join(),
+        'Elsewhere (2),Elsewhere');
+      check(g, 'and a log picked since stays', logs.currentLogId, newer);
+
+      history.clear();
+      sale.clearEntry();
+      sale.setPrice(0, 5);
+      sale.clearEntry();
+      sale.setPrice(0, 7);
+      sale.clearEntry();
+      sale.setPrice(0, 1);
+      await history.undo();
+      await history.undo();
+      check(g, 'cleared entries come back beside new typing',
+        sale.items.filter((i) => i.price).map((i) => i.price).join(), '5,7,1');
+      await logs.selectLog(beforeHistory);
 
       g = group('all or nothing');
       const [first] = ledger.rows;
@@ -465,6 +531,36 @@
       check(g, 'and leaves the lines alone',
         (await db.getLineItems(first.id)).length, lines.length);
       check(g, 'each sale is counted its own lines', after[0].itemCount, 1);
+
+      g = group('presses and changes that overlap a write');
+      await ledger.setLog(logs.currentLogId);
+      for (const price of [2, 3]) {
+        sale.setPrice(0, price);
+        await sale.completeSale();
+      }
+      history.clear();
+      await Promise.all([ledger.deleteSale(0), ledger.deleteSale(0)]);
+      check(g, 'a second delete press takes no second row', ledger.count, 2);
+      check(g, 'and is not a second undo step', history.count, 1);
+      history.clear();
+      await Promise.all([ledger.clearLog(), ledger.clearLog()]);
+      check(g, 'a second clear press is not a second undo step', history.count, 1);
+
+      sale.setPrice(0, 5);
+      await sale.completeSale();
+      sale.setPrice(0, 77);
+      await sale.beginEdit(0);
+      sale.setPrice(0, 6);
+      const saving = sale.completeSale();
+      sale.cancelEdit();
+      await saving;
+      check(g, 'Esc during a save keeps the parked sale', sale.items[0].price, 77);
+
+      settings.setDiscountEnabled(true);
+      sale.setDiscount(0, '10');
+      await db.setSetting('discount_enabled', '0');
+      await settings.reload();
+      check(g, 'discounts restored as off are stripped', sale.items[0].discount, '');
       db._db.close();
       await wipe();
 

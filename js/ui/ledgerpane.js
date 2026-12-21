@@ -11,6 +11,7 @@ import { formatDateDisplay, formatTime } from '../core.js';
 import {
   el,
   icon,
+  isMenuOpen,
   openMenu,
   plural,
   promptName,
@@ -30,6 +31,7 @@ export class LedgerPane {
     settings,
     refs,
     onToast,
+    onUndo,
     onBackToSale,
     onEditStarted,
   }) {
@@ -39,12 +41,14 @@ export class LedgerPane {
     this.settings = settings;
     this.refs = refs;
     this.onToast = onToast;
+    this.onUndo = onUndo;
     // Returns the user to entering sales (the first Qty) after clearing
     // from the Sale panel, where they were mid-entry.
     this.onBackToSale = onBackToSale;
     // On a phone the sale panel is behind its own tab.
     this.onEditStarted = onEditStarted;
     this.prevCount = 0;
+    this.cancelDrag = null; // set while a sale is being dragged
 
     this.todayTween = tweenNumber((v) => {
       this.refs.kpiToday.textContent = this.settings.money(v);
@@ -58,11 +62,14 @@ export class LedgerPane {
     const { refs, ledger, logs } = this;
 
     refs.logPicker.addEventListener('click', () => this.openLogMenu());
+    refs.newLogBtn.addEventListener('click', () => this.newLog());
     refs.copyBtn.addEventListener('click', () => this.copyAmounts());
     refs.printBtn.addEventListener('click', () => this.printTape());
     refs.clearLogBtn.addEventListener('click', () => this.clearLog());
     refs.saleClearLogBtn.addEventListener('click', () => this.clearLog());
 
+    refs.undoBtn.addEventListener('click', () => this.onUndo());
+    ledger.history.on('changed', () => this.renderUndo());
     ledger.on('structure', (detail) => this.renderRows(detail));
     ledger.on('kpis', () => this.renderKpis());
     logs.on('changed', () => this.renderHead());
@@ -81,6 +88,22 @@ export class LedgerPane {
   }
 
   // ----- rendering ----------------------------------------------------
+
+  /**
+   * The Undo button stays after the toast has gone, so the last few
+   * actions can still be taken back.
+   */
+  renderUndo() {
+    const { history } = this.ledger;
+    const { undoBar, undoBtn, logScroll } = this.refs;
+    const atEnd =
+      logScroll.scrollHeight - logScroll.scrollTop - logScroll.clientHeight < 2;
+    undoBar.classList.toggle('hidden', !history.count);
+    undoBtn.textContent = `Undo (${history.count})`;
+    undoBtn.title = `Undo ${history.label}  (Ctrl+Z)`;
+    // The button takes height off the list: stay on the newest sale.
+    if (atEnd) this.scrollToEnd(false);
+  }
 
   renderHead() {
     this.refs.logName.textContent = this.logs.currentLogName;
@@ -121,9 +144,6 @@ export class LedgerPane {
   }
 
   buildRow(record, index) {
-    const beingEdited =
-      this.sale.editing && this.sale.editingTxnId === record.id;
-
     const action = (name, verb, onClick, extra = '') =>
       el(
         'button',
@@ -147,10 +167,10 @@ export class LedgerPane {
       ),
     ]);
 
-    const classes = ['log-row'];
-    if (beingEdited) classes.push('log-row--editing');
+    const editing = this.sale.editingId === record.id;
+    const rowClass = editing ? 'log-row log-row--editing' : 'log-row';
 
-    return el('div', { class: classes.join(' '), 'data-row': index }, [
+    return el('div', { class: rowClass, 'data-row': index }, [
       el(
         'div',
         {
@@ -160,11 +180,11 @@ export class LedgerPane {
           onpointerdown: (event) => this.startDrag(event, index),
         },
         [
-        el('span', { class: 'log-row__seq', text: `No. ${record.seqNo}` }),
-        el('span', {
-          class: 'log-row__items',
-          text: plural(record.itemCount, 'item'),
-        }),
+          el('span', { class: 'log-row__seq', text: `No. ${record.seqNo}` }),
+          el('span', {
+            class: 'log-row__items',
+            text: plural(record.itemCount, 'item'),
+          }),
         ]
       ),
       el('span', {
@@ -174,7 +194,7 @@ export class LedgerPane {
       el('div', { class: 'log-row__when' }, [
         el('span', {
           class: 'log-row__date',
-          text: formatDateDisplay(record.saleDate || ''),
+          text: formatDateDisplay(record.saleDate),
         }),
         el('span', {
           class: 'log-row__time',
@@ -241,11 +261,11 @@ export class LedgerPane {
       handle.onpointermove = null;
       handle.onpointerup = null;
       handle.onpointercancel = null;
+      this.refs.logRows.classList.remove('log-list--sorting');
       if (drop && dragging && to !== index) {
         this.moveSale(index, to); // redraws the list
         return;
       }
-      this.refs.logRows.classList.remove('log-list--sorting');
       row.classList.remove('log-row--dragged');
       for (const other of rows) other.style.transform = '';
     };
@@ -264,15 +284,11 @@ export class LedgerPane {
   }
 
   /** A drag renumbers at once, so say what happened and offer the way back. */
-  async moveSale(from, to) {
+  moveSale(from, to) {
     const { ledger } = this;
-    const { id } = ledger.rows[from];
-    this.refs.logRows.classList.remove('log-list--sorting');
-    const moved = ledger.moveSale(from, to);
-    this.onToast(`Sale moved to No. ${ledger.rows[to].seqNo}`, () =>
-      ledger.moveSale(ledger.rowForTxnId(id), from)
-    );
-    await moved;
+    // The list is reordered at once; only the write is still to come.
+    ledger.moveSale(from, to);
+    this.onToast(`Sale moved to No. ${ledger.rows[to].seqNo}`, this.onUndo);
   }
 
   /** Open a sale for editing and go to the panel it opens in. */
@@ -314,16 +330,13 @@ export class LedgerPane {
   async copyAmounts() {
     const text = this.ledger.amountsText();
     const copied = plural(this.ledger.count, 'amount');
-    let ok = false;
+    let ok = true;
     try {
-      if (navigator.clipboard?.writeText && window.isSecureContext) {
-        await navigator.clipboard.writeText(text);
-        ok = true;
-      }
+      // Missing altogether outside a secure context, which throws too.
+      await navigator.clipboard.writeText(text);
     } catch {
-      ok = false;
+      ok = legacyCopy(text);
     }
-    if (!ok) ok = legacyCopy(text);
     this.onToast(
       ok ? `Copied ${copied}` : 'Could not copy — select and copy manually'
     );
@@ -361,15 +374,15 @@ export class LedgerPane {
     this.onBackToSale();
   }
 
-  /**
-   * Delete (a sale or a log) and Clear all offer Undo and no confirm box.
-   * `undo` defaults to whatever the ledger removed last.
-   */
-  toastUndo(message, wasEditing, undo = () => this.ledger.undoRemove()) {
+  /** Delete (a sale or a log) and Clear all offer Undo and no confirm box. */
+  toastUndo(message, wasEditing) {
     // If that took the sale being edited with it, say so here: this toast
     // replaces the one the sale pane just put up.
     const cancelled = wasEditing && !this.sale.editing;
-    this.onToast(cancelled ? `${message} — edit cancelled` : message, undo);
+    this.onToast(
+      cancelled ? `${message} — edit cancelled` : message,
+      this.onUndo
+    );
   }
 
   openLogMenu() {
@@ -392,22 +405,30 @@ export class LedgerPane {
             danger: true,
             // Always keep at least one log alive.
             disabled: logs.count <= 1,
+            // The list stays up: another log is picked only by
+            // tapping it.
+            keepOpen: true,
             onSelect: () => this.deleteLog(log),
           },
         ],
       })),
       { separator: true },
-      {
-        label: 'New log…',
-        onSelect: async () => {
-          const name = await promptName({
-            title: 'New log',
-            validate: (v) => this.nameError(v),
-          });
-          if (name) await logs.createLog(name);
-        },
-      },
+      { label: 'New log…', onSelect: () => this.newLog() },
     ]);
+  }
+
+  /**
+   * A new log comes named "Log N", selected: Enter keeps it, typing
+   * replaces it.
+   */
+  async newLog() {
+    // Asked for within the tap itself, so iOS raises its keyboard.
+    const name = await promptName({
+      title: 'New log',
+      value: this.logs.defaultName(),
+      validate: (v) => this.nameError(v),
+    });
+    if (name) await this.logs.createLog(name);
   }
 
   async renameLog(log) {
@@ -428,13 +449,11 @@ export class LedgerPane {
 
   async deleteLog(log) {
     const wasEditing = this.sale.editing;
-    // Name it, since nothing asked first; a long one is cut short.
-    const shown =
-      log.name.length > 24 ? `${log.name.slice(0, 23)}…` : log.name;
-    await this.logs.deleteLog(log.id);
-    this.toastUndo(`Deleted "${shown}"`, wasEditing, () =>
-      this.logs.undoDeleteLog()
-    );
+    const name = await this.logs.deleteLog(log.id);
+    // Redraw the list, unless it was dismissed in the meantime.
+    if (isMenuOpen()) this.openLogMenu();
+    // Name it, since nothing asked first.
+    if (name) this.toastUndo(`Deleted "${name}"`, wasEditing);
   }
 }
 
@@ -450,7 +469,7 @@ function legacyCopy(text) {
   try {
     ok = document.execCommand('copy');
   } catch {
-    ok = false;
+    // Refused outright: the same outcome as returning false.
   }
   ta.remove();
   return ok;

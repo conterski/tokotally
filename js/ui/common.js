@@ -8,8 +8,7 @@
  * a confirmation every time.
  */
 
-export const $ = (sel, root = document) => root.querySelector(sel);
-export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+export const $ = (sel) => document.querySelector(sel);
 
 /** Build an element: tag, attributes/props, and children. */
 export function el(tag, attrs = {}, children = []) {
@@ -63,7 +62,7 @@ toastUndo.addEventListener('click', () => {
  * Complete Sale or the number pad under them.
  */
 function placeToast() {
-  const tops = [...document.querySelectorAll('.bottombar, .ledger-foot')]
+  const tops = [...document.querySelectorAll('.bottombar, .ledger-foot, .undo-bar')]
     .map((bar) => bar.getBoundingClientRect())
     .filter((box) => box.height > 0) // the hidden pane's has none
     .map((box) => box.top);
@@ -74,14 +73,15 @@ function placeToast() {
 // The footer moves while a toast is up when the pad opens or the tab changes.
 const footerWatch = new ResizeObserver(placeToast);
 for (const node of document.querySelectorAll(
-  '.pane, .bottombar, .ledger-foot, .numpad'
+  '.pane, .bottombar, .ledger-foot, .undo-bar, .numpad'
 )) {
   footerWatch.observe(node);
 }
 
-export function showToast(message, undo = null) {
+export function showToast(message, undo = null, label = 'Undo') {
   toastMsg.textContent = message;
   undoAction = undo;
+  toastUndo.textContent = label;
   toastUndo.classList.toggle('hidden', !undo);
   placeToast();
   toastEl.classList.add('toast--shown');
@@ -99,19 +99,21 @@ export function dismissToast() {
 // popup menu
 // =====================================================================
 let openMenuEl = null;
-let onMenuClose = null;
 
 /**
  * Open a menu anchored under `anchor`.
  *
- * `items` is a list of {label, onSelect, current, danger, disabled} or
- * {separator: true}. An item may carry `actions`, a list of {icon, label,
- * onSelect, danger, disabled}: small buttons at the right of its row, with
- * `label` read out rather than shown. One menu element exists at a time — a long ledger
- * would otherwise keep hundreds of live menus around, which is why the
- * desktop version shares a single Menu instance too.
+ * `items` is a list of {label, onSelect, current} or {separator: true}. An
+ * item may carry `actions`, a list of {icon, label,
+ * onSelect, danger, disabled, keepOpen}: small buttons at the right of its
+ * row, with `label` read out rather than shown. A `keepOpen` action leaves
+ * the menu up, and its handler opens the menu again with the new rows.
+ *
+ * One menu element exists at a time — a long ledger would otherwise keep
+ * hundreds of live menus around, which is why the desktop version shares a
+ * single Menu instance too.
  */
-export function openMenu(anchor, items, { onClose } = {}) {
+export function openMenu(anchor, items) {
   closeMenu();
   const menu = el('div', { class: 'menu', role: 'menu' });
   for (const item of items) {
@@ -119,19 +121,22 @@ export function openMenu(anchor, items, { onClose } = {}) {
       menu.append(el('div', { class: 'menu__sep' }));
       continue;
     }
-    const classes = ['menu__item'];
-    if (item.current) classes.push('menu__item--current');
-    if (item.danger) classes.push('menu__item--danger');
     const choose = (chosen) => () => {
-      closeMenu();
-      chosen.onSelect?.();
+      if (chosen.keepOpen) {
+        // Its rows are about to be stale: nothing more until it reopens.
+        for (const button of menu.querySelectorAll('button')) {
+          button.disabled = true;
+        }
+      } else {
+        closeMenu();
+      }
+      chosen.onSelect();
     };
     const main = el('button', {
-      class: classes.join(' '),
+      class: item.current ? 'menu__item menu__item--current' : 'menu__item',
       type: 'button',
       role: 'menuitem',
       text: item.label,
-      disabled: item.disabled || false,
       onclick: choose(item),
     });
     if (!item.actions) {
@@ -147,7 +152,7 @@ export function openMenu(anchor, items, { onClose } = {}) {
           role: 'menuitem',
           'aria-label': action.label,
           title: action.label,
-          disabled: action.disabled || false,
+          disabled: action.disabled,
           onclick: choose(action),
         },
         icon(action.icon, 'menu__icon')
@@ -176,7 +181,6 @@ export function openMenu(anchor, items, { onClose } = {}) {
   menu.style.top = `${Math.round(top)}px`;
 
   openMenuEl = menu;
-  onMenuClose = onClose || null;
   // Defer so the click that opened the menu doesn't immediately close it.
   setTimeout(() => {
     document.addEventListener('pointerdown', onOutsidePointer, true);
@@ -184,7 +188,10 @@ export function openMenu(anchor, items, { onClose } = {}) {
 }
 
 function onOutsidePointer(e) {
-  if (openMenuEl && !openMenuEl.contains(e.target)) closeMenu();
+  if (!openMenuEl || openMenuEl.contains(e.target)) return;
+  // The toast's Undo works on the open list, so it leaves it up.
+  if (e.target.closest?.('.toast')) return;
+  closeMenu();
 }
 
 export function closeMenu() {
@@ -192,9 +199,6 @@ export function closeMenu() {
   document.removeEventListener('pointerdown', onOutsidePointer, true);
   openMenuEl.remove();
   openMenuEl = null;
-  const cb = onMenuClose;
-  onMenuClose = null;
-  cb?.();
 }
 
 export function isMenuOpen() {
@@ -202,52 +206,55 @@ export function isMenuOpen() {
 }
 
 // =====================================================================
-// confirm dialog
+// modal dialogs
 // =====================================================================
-const confirmDlg = $('#confirmDialog');
+/**
+ * A dialog whose answer comes back as a promise. `ask` puts it up, `settle`
+ * closes it with an answer; Esc (any native cancel) answers `declined`.
+ */
+function modal(dialog, declined) {
+  let resolve = null;
+  const settle = (answer) => {
+    if (!dialog.open) return;
+    dialog.close();
+    resolve(answer);
+  };
+  dialog.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    settle(declined);
+  });
+  const ask = () => {
+    dialog.showModal();
+    return new Promise((r) => {
+      resolve = r;
+    });
+  };
+  return { ask, settle };
+}
+
+// ----- confirm ------------------------------------------------------------
+const confirmModal = modal($('#confirmDialog'), false);
 const confirmTitle = $('#confirmTitle');
 const confirmBody = $('#confirmBody');
 const confirmOk = $('#confirmOk');
-const confirmCancel = $('#confirmCancel');
-let confirmResolve = null;
 
-confirmCancel.addEventListener('click', () => settleConfirm(false));
-confirmOk.addEventListener('click', () => settleConfirm(true));
-// Esc (or any native cancel) counts as declining.
-confirmDlg.addEventListener('cancel', (e) => {
-  e.preventDefault();
-  settleConfirm(false);
-});
-
-function settleConfirm(value) {
-  if (!confirmDlg.open) return;
-  confirmDlg.close();
-  const resolve = confirmResolve;
-  confirmResolve = null;
-  resolve?.(value);
-}
+$('#confirmCancel').addEventListener('click', () => confirmModal.settle(false));
+confirmOk.addEventListener('click', () => confirmModal.settle(true));
 
 /** Ask for confirmation; resolves true only on the affirmative button. */
 export function confirmAction({ title, body, okLabel }) {
   confirmTitle.textContent = title;
   confirmBody.textContent = body;
   confirmOk.textContent = okLabel;
-  confirmDlg.showModal();
-  return new Promise((resolve) => {
-    confirmResolve = resolve;
-  });
+  return confirmModal.ask();
 }
 
-// =====================================================================
-// name-a-log dialog
-// =====================================================================
+// ----- name a log ---------------------------------------------------------
 const nameDlg = $('#nameDialog');
-const nameForm = nameDlg.querySelector('form');
+const nameModal = modal(nameDlg, null);
 const nameTitle = $('#nameTitle');
 const nameField = $('#nameField');
-const nameCancel = $('#nameCancel');
 const nameError = $('#nameError');
-let nameResolve = null;
 let nameValidate = null;
 
 /** Show why the name was refused, or clear it with null. */
@@ -258,12 +265,8 @@ function setNameError(message) {
 
 nameField.addEventListener('input', () => setNameError(null));
 
-nameCancel.addEventListener('click', () => settleName(null));
-nameDlg.addEventListener('cancel', (e) => {
-  e.preventDefault();
-  settleName(null);
-});
-nameForm.addEventListener('submit', (e) => {
+$('#nameCancel').addEventListener('click', () => nameModal.settle(null));
+nameDlg.querySelector('form').addEventListener('submit', (e) => {
   e.preventDefault();
   const value = nameField.value.trim();
   if (!value) return; // a blank name is simply not a submit
@@ -274,16 +277,8 @@ nameForm.addEventListener('submit', (e) => {
     nameField.select();
     return;
   }
-  settleName(value);
+  nameModal.settle(value);
 });
-
-function settleName(value) {
-  if (!nameDlg.open) return;
-  nameDlg.close();
-  const resolve = nameResolve;
-  nameResolve = null;
-  resolve?.(value);
-}
 
 /**
  * Prompt for a log name; resolves the trimmed name, or null if cancelled.
@@ -294,16 +289,14 @@ export function promptName({ title, value = '', validate = null }) {
   setNameError(null);
   nameTitle.textContent = title;
   nameField.value = value;
-  nameDlg.showModal();
+  const answer = nameModal.ask();
   // Select the existing name so a rename can be overtyped straight away.
   nameField.focus();
   nameField.select();
-  return new Promise((resolve) => {
-    nameResolve = resolve;
-  });
+  return answer;
 }
 
 /** True while any modal dialog is on screen. */
 export function anyDialogOpen() {
-  return $$('dialog').some((d) => d.open);
+  return document.querySelector('dialog[open]') !== null;
 }

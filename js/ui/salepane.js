@@ -15,7 +15,7 @@ import {
   parseField,
 } from '../core.js';
 import { el, icon } from './common.js';
-import { tweenNumber } from './tween.js';
+import { reducedMotion, tweenNumber } from './tween.js';
 
 // Column indices, matching the desktop's requestFocusAt contract.
 export const COL = { QTY: 0, PRICE: 1, DISC: 2 };
@@ -49,6 +49,7 @@ export class SalePane {
     refs,
     onOpenSettings,
     onToast,
+    onUndo,
     useNumpad,
     onFieldFocused,
   }) {
@@ -57,12 +58,13 @@ export class SalePane {
     this.refs = refs;
     this.onOpenSettings = onOpenSettings;
     this.onToast = onToast;
+    this.onUndo = onUndo;
     // On touch the in-app number pad replaces the system keyboard.
-    this.useNumpad = Boolean(useNumpad);
+    this.useNumpad = useNumpad;
     // Told whenever this pane moves focus itself, so the number pad can
     // follow without depending on the browser honouring a programmatic
     // focus (iOS is choosy about those outside a user gesture).
-    this.onFieldFocused = onFieldFocused || (() => {});
+    this.onFieldFocused = onFieldFocused;
 
     // Which rows have had their Qty committed. Keyed by the item object
     // itself, so the flag survives a re-render and disappears with the
@@ -127,14 +129,15 @@ export class SalePane {
     sale.on('editing', () => this.renderChrome());
     sale.on('saleDate', () => this.renderSaleDate());
 
-    sale.on('completed', () => {
+    // Logged or saved: on to the first line of what comes next.
+    const startOver = () => {
       this.focusCell(0, COL.QTY);
-      this.refs.itemsScroll.scrollTop = 0;
-    });
+      refs.itemsScroll.scrollTop = 0;
+    };
+    sale.on('completed', startOver);
     sale.on('editSaved', (seqNo) => {
       this.onToast(`Sale No. ${seqNo} updated`);
-      this.focusCell(0, COL.QTY);
-      this.refs.itemsScroll.scrollTop = 0;
+      startOver();
     });
     sale.on('editCancelled', (seqNo) => {
       // The sale left the ledger. Clear Log and Delete put their own Undo
@@ -162,7 +165,7 @@ export class SalePane {
     if (sale.editing) {
       sale.cancelEdit();
     } else if (sale.clearEntry()) {
-      this.onToast('Entry cleared', () => sale.restoreEntry());
+      this.onToast('Entry cleared', this.onUndo);
     }
     this.focusCell(0, COL.QTY);
   }
@@ -255,17 +258,29 @@ export class SalePane {
 
   restoreFocus({ index, area, entryQty }) {
     const last = this.refs.itemRows.children.length - 1;
-    const row = entryQty ? last : Math.min(index, last);
+    this.focusField(entryQty ? last : Math.min(index, last), area);
+  }
+
+  /**
+   * Focus one line field and select its value; false when there is none to
+   * take it. A Qty that is locked passes to the Price beside it.
+   */
+  focusField(row, area) {
     const open = area === 'qty' && this.settings.qtyLocked ? 'price' : area;
     const field = this.refs.itemRows.children[row]?.querySelector(
       `[data-area='${open}']`
     );
-    if (!field || field.offsetParent === null) return;
-    // No scroll: a caller about to move focus on (Enter appending a line)
-    // does its own, and two smooth scrolls in flight land short.
+    // A hidden Discount column (the setting is off) is not focusable.
+    if (!field || field.offsetParent === null) return false;
+    // preventScroll matters: left to itself the browser scrolls the
+    // focused *input* into view and centres it, which both overshoots and
+    // ignores the row's scroll-margin — the row ends up a few pixels
+    // clipped and the list jumps. Scrolling is scrollRowIntoView's job,
+    // which moves the minimum distance and smoothly.
     field.focus({ preventScroll: true });
     field.select();
     this.onFieldFocused(field);
+    return true;
   }
 
   /**
@@ -361,11 +376,11 @@ export class SalePane {
     });
 
     price.addEventListener('focus', syncHint);
-    price.addEventListener('blur', syncHint);
     // A sum in Price becomes its answer on the way out of the field (one
     // in Qty stays as typed). Switching to another window blurs it but
     // leaves it focused: that isn't leaving.
     price.addEventListener('blur', () => {
+      syncHint();
       if (document.activeElement !== price) collapse(price);
     });
     // The number pad moving on (see Numpad.setTarget).
@@ -383,12 +398,12 @@ export class SalePane {
         this.scrollRowIntoView(index);
       });
       field.addEventListener('keydown', (e) =>
-        this.onFieldKey(e, { index, col, isLast, item, qty, price, disc })
+        this.onFieldKey(e, { index, col, isLast, item, qty, price })
       );
       keepSelectedOnClick(field);
     }
 
-    row._parts = { item, qty, price, disc, total, hint, syncQtyTone };
+    row._parts = { total, syncQtyTone };
     return row;
   }
 
@@ -572,7 +587,8 @@ export class SalePane {
     // Only from the edge of the text, so a caret mid-number still walks
     // through the digits the way it would in any other input. A selection
     // is not an edge, hence the -1.
-    const caret = collapsed(field) ? field.selectionStart : -1;
+    const caret =
+      field.selectionStart === field.selectionEnd ? field.selectionStart : -1;
     let step = 0;
     if (e.key === 'ArrowLeft' && caret === 0) step = -1;
     else if (e.key === 'ArrowRight' && caret === field.value.length) step = 1;
@@ -626,7 +642,6 @@ export class SalePane {
         this.focusCell(0, COL.PRICE);
         return;
       }
-      this.confirmed.add(item);
       // Append unconditionally: no price exists yet during this pass.
       this.sale.appendRowAfter(index);
       this.focusCell(index + 1, COL.QTY);
@@ -662,21 +677,7 @@ export class SalePane {
    * so Enter, completing and clearing need no rules of their own.
    */
   focusCell(row, col) {
-    const node = this.refs.itemRows.children[row];
-    if (!node) return;
-    const open = col === COL.QTY && this.settings.qtyLocked ? COL.PRICE : col;
-    const field = node.querySelector(`[data-area='${AREA[open]}']`);
-    // A hidden Discount column (the setting is off) is not focusable.
-    if (!field || field.offsetParent === null) return;
-    // preventScroll matters: left to itself the browser scrolls the
-    // focused *input* into view and centres it, which both overshoots and
-    // ignores the row's scroll-margin — the row ends up a few pixels
-    // clipped and the list jumps. Suppressing it hands the scrolling to
-    // scrollRowIntoView, which moves the minimum distance and smoothly.
-    field.focus({ preventScroll: true });
-    field.select();
-    this.onFieldFocused(field);
-    this.scrollRowIntoView(row);
+    if (this.focusField(row, AREA[col])) this.scrollRowIntoView(row);
   }
 
   /**
@@ -723,14 +724,9 @@ export class SalePane {
 
     scroller.scrollTo({
       top: scroller.scrollTop + delta,
-      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      behavior: reducedMotion.matches ? 'auto' : 'smooth',
     });
   }
-}
-
-/** True when there is a caret rather than a selection. */
-function collapsed(field) {
-  return field.selectionStart === field.selectionEnd;
 }
 
 /**
@@ -754,10 +750,6 @@ function keepSelectedOnClick(field) {
       if (document.activeElement === field) field.select();
     });
   });
-}
-
-function prefersReducedMotion() {
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 }
 
 /** Shrink a one-line figure until it fits its box; full size when it can. */

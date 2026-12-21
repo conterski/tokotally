@@ -8,6 +8,7 @@
  * from the phone to the PC.
  */
 
+import { todayIso } from '../core.js';
 import { confirmAction, el } from './common.js';
 
 // The same five the desktop drawer offers (SettingsDrawer.qml).
@@ -42,15 +43,14 @@ export class SettingsDrawer {
     refs.decPlus.addEventListener('click', () =>
       settings.setDecimals(settings.decimals + 1)
     );
-    refs.currencyField.addEventListener('change', () =>
-      settings.setCurrency(refs.currencyField.value)
-    );
-    refs.settingsClose.addEventListener('click', () => this.close());
-    refs.settingsDialog.addEventListener('cancel', (e) => {
-      // Let the app's own Esc handling decide; just close cleanly.
-      e.preventDefault();
-      this.close();
+    refs.currencyField.addEventListener('change', () => {
+      settings.setCurrency(refs.currencyField.value);
+      // Show what was taken: blank means Rp.
+      refs.currencyField.value = settings.currency;
     });
+    refs.settingsClose.addEventListener('click', () =>
+      refs.settingsDialog.close()
+    );
 
     refs.swatches.replaceChildren(
       ...ACCENTS.map((color) =>
@@ -80,11 +80,6 @@ export class SettingsDrawer {
 
   open() {
     this.refs.settingsDialog.showModal();
-    this.render();
-  }
-
-  close() {
-    this.refs.settingsDialog.close();
   }
 
   /** Reflect current values onto the controls (selected state included). */
@@ -119,8 +114,8 @@ export class SettingsDrawer {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const stamp = new Date().toISOString().slice(0, 10);
-    a.download = `tokotally-${stamp}.json`;
+    // The local day: the UTC one is still yesterday before 7am in Jakarta.
+    a.download = `tokotally-${todayIso()}.json`;
     document.body.append(a);
     a.click();
     a.remove();

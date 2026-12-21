@@ -160,6 +160,14 @@ dealt out again in the new order, and Copy and Print follow it. The toast
 offers Undo. On a phone that column takes the touch itself, so scroll the
 list from anywhere else on a row.
 
+## Undo
+
+The last five deletes (a sale or a log), Clear Logs, moves and Clear
+Entries can be taken back, newest first: from the toast, the **Undo**
+button above the Total, or `Ctrl+Z`. A sale logged in the meantime that
+would share a number moves to the end of the list. The history is
+forgotten when the page is closed or reloaded.
+
 ## Keyboard
 
 `Ctrl+Enter` completes the sale from anywhere, arrows move around the

@@ -17,12 +17,13 @@ import { keepQtyText } from './core.js';
 const DB_NAME = 'tokotally';
 const DB_VERSION = 1;
 
-export const STORES = {
+const STORES = {
   logs: 'logs',
   transactions: 'transactions',
   lineItems: 'lineItems',
   settings: 'settings',
 };
+const ALL_STORES = Object.values(STORES);
 
 /** Promise wrapper for an IDBRequest. */
 function req(request) {
@@ -96,11 +97,16 @@ export class Database {
     return this._db.transaction(names, mode);
   }
 
+  /** An object store opened for reading, in a transaction of its own. */
+  _read(name) {
+    return this._tx(name).objectStore(name);
+  }
+
   // ----- logs ---------------------------------------------------------
 
   /** Every log, oldest first (stable picker order). */
   async allLogs() {
-    const rows = await req(this._tx(STORES.logs).objectStore(STORES.logs).getAll());
+    const rows = await req(this._read(STORES.logs).getAll());
     return rows
       .sort((a, b) => a.id - b.id)
       .map((r) => ({ id: r.id, name: String(r.name) }));
@@ -155,19 +161,15 @@ export class Database {
 
   // ----- ledger reads --------------------------------------------------
 
-  async _txnIdsForLog(logId) {
-    const idx = this._tx(STORES.transactions)
-      .objectStore(STORES.transactions)
-      .index('logId');
-    return await req(idx.getAllKeys(IDBKeyRange.only(logId)));
+  _txnIdsForLog(logId) {
+    const index = this._read(STORES.transactions).index('logId');
+    return req(index.getAllKeys(IDBKeyRange.only(logId)));
   }
 
   /** Raw transaction records of one log, oldest first. */
   async _rawTransactions(logId) {
-    const idx = this._tx(STORES.transactions)
-      .objectStore(STORES.transactions)
-      .index('logId');
-    const rows = await req(idx.getAll(IDBKeyRange.only(logId)));
+    const index = this._read(STORES.transactions).index('logId');
+    const rows = await req(index.getAll(IDBKeyRange.only(logId)));
     return rows.sort((a, b) => a.seqNo - b.seqNo || a.id - b.id);
   }
 
@@ -197,9 +199,7 @@ export class Database {
    * the history. All the requests share one transaction.
    */
   _lineItemCounts(txnIds) {
-    const index = this._tx(STORES.lineItems)
-      .objectStore(STORES.lineItems)
-      .index('transactionId');
+    const index = this._read(STORES.lineItems).index('transactionId');
     return Promise.all(
       txnIds.map((id) => req(index.count(IDBKeyRange.only(id))))
     );
@@ -208,7 +208,7 @@ export class Database {
   /** The next human-visible sequence number (1, 2, 3 ...) for a log. */
   async _nextSeqNo(logId) {
     const rows = await this._rawTransactions(logId);
-    return rows.reduce((m, r) => Math.max(m, Number(r.seqNo) || 0), 0) + 1;
+    return (Number(rows.at(-1)?.seqNo) || 0) + 1;
   }
 
   // ----- ledger writes -------------------------------------------------
@@ -220,37 +220,22 @@ export class Database {
    */
   async insertTransaction(logId, total, items, saleDate, createdAt, ppnRate = 0) {
     const seqNo = await this._nextSeqNo(logId);
+    const row = saleRow({ logId, seqNo, total, createdAt, saleDate, ppnRate });
     const tx = this._tx([STORES.transactions, STORES.lineItems], 'readwrite');
-    const id = await req(
-      tx.objectStore(STORES.transactions).add({
-        logId,
-        seqNo,
-        total: Number(total),
-        createdAt,
-        saleDate: String(saleDate || ''),
-        ppnRate: Number(ppnRate) || 0,
-      })
-    );
-    this._putLineItems(tx, id, items || []);
+    const id = await req(tx.objectStore(STORES.transactions).add(row));
+    this._putLineItems(tx, id, items);
     await done(tx);
-    return {
-      id,
-      logId,
-      seqNo,
-      total: Number(total),
-      createdAt,
-      saleDate: String(saleDate || ''),
-      ppnRate: Number(ppnRate) || 0,
-      itemCount: (items || []).length,
-    };
+    return { id, ...row, itemCount: items.length };
   }
 
   /**
    * Re-insert just-deleted sales verbatim (the Undo path), all or none.
-   * `sales` is a list of {record, items}.
+   * `sales` is a list of {record, items}. `renumber` gives [id, seqNo]
+   * pairs for sales that must first move off their numbers.
    */
-  async restoreTransactions(sales) {
+  async restoreTransactions(sales, renumber = []) {
     const tx = this._tx([STORES.transactions, STORES.lineItems], 'readwrite');
+    await this._renumber(tx, renumber);
     for (const sale of sales) this._addSale(tx, sale);
     await done(tx);
   }
@@ -263,14 +248,18 @@ export class Database {
   _addSale(tx, { record, items }) {
     tx.objectStore(STORES.transactions).add({
       id: record.id,
-      logId: record.logId,
-      seqNo: record.seqNo,
-      total: Number(record.total),
-      createdAt: String(record.createdAt),
-      saleDate: String(record.saleDate || ''),
-      ppnRate: Number(record.ppnRate) || 0,
+      ...saleRow(record),
     });
     this._putLineItems(tx, record.id, items);
+  }
+
+  /** Give each [txnId, seqNo] pair its number, inside an open transaction. */
+  async _renumber(tx, numbers) {
+    const store = tx.objectStore(STORES.transactions);
+    for (const [id, seqNo] of numbers) {
+      const rec = await req(store.get(id));
+      if (rec) store.put({ ...rec, seqNo });
+    }
   }
 
   _putLineItems(tx, txnId, items) {
@@ -288,10 +277,8 @@ export class Database {
 
   /** The raw {qty, price, discount} lines of a transaction, in order. */
   async getLineItems(txnId) {
-    const idx = this._tx(STORES.lineItems)
-      .objectStore(STORES.lineItems)
-      .index('transactionId');
-    const rows = await req(idx.getAll(IDBKeyRange.only(txnId)));
+    const index = this._read(STORES.lineItems).index('transactionId');
+    const rows = await req(index.getAll(IDBKeyRange.only(txnId)));
     return rows
       .sort((a, b) => a.id - b.id)
       .map((r) =>
@@ -304,6 +291,16 @@ export class Database {
           r.qtyText
         )
       );
+  }
+
+  /** Each record with its line items: what Undo needs to put it back. */
+  withLines(records) {
+    return Promise.all(
+      records.map(async (record) => ({
+        record,
+        items: await this.getLineItems(record.id),
+      }))
+    );
   }
 
   /**
@@ -337,11 +334,7 @@ export class Database {
   /** Give each [txnId, seqNo] pair its new number, all or none. */
   async renumberTransactions(numbers) {
     const tx = this._tx(STORES.transactions, 'readwrite');
-    const store = tx.objectStore(STORES.transactions);
-    for (const [id, seqNo] of numbers) {
-      const rec = await req(store.get(id));
-      if (rec) store.put({ ...rec, seqNo });
-    }
+    await this._renumber(tx, numbers);
     await done(tx);
   }
 
@@ -372,8 +365,7 @@ export class Database {
 
   /**
    * Delete transactions + their line items inside an open transaction.
-   * IndexedDB has no cascade, so the children go by hand — the same shape
-   * as _delete_log_contents in the Python layer.
+   * IndexedDB has no cascade, so the children go by hand.
    */
   _deleteTxnsIn(tx, txnIds) {
     const txns = tx.objectStore(STORES.transactions);
@@ -392,17 +384,13 @@ export class Database {
 
   // ----- settings key/value -------------------------------------------
 
-  async getSetting(key, fallback = null) {
-    const rec = await req(
-      this._tx(STORES.settings).objectStore(STORES.settings).get(key)
-    );
-    return rec ? rec.value : fallback;
+  async getSetting(key) {
+    const rec = await req(this._read(STORES.settings).get(key));
+    return rec ? rec.value : null;
   }
 
   async allSettings() {
-    const rows = await req(
-      this._tx(STORES.settings).objectStore(STORES.settings).getAll()
-    );
+    const rows = await req(this._read(STORES.settings).getAll());
     return Object.fromEntries(rows.map((r) => [r.key, r.value]));
   }
 
@@ -421,12 +409,11 @@ export class Database {
    * the phone and the PC (Settings -> Export).
    */
   async exportAll() {
-    const [logs, transactions, lineItems, settings] = await Promise.all([
-      req(this._tx(STORES.logs).objectStore(STORES.logs).getAll()),
-      req(this._tx(STORES.transactions).objectStore(STORES.transactions).getAll()),
-      req(this._tx(STORES.lineItems).objectStore(STORES.lineItems).getAll()),
-      req(this._tx(STORES.settings).objectStore(STORES.settings).getAll()),
-    ]);
+    // One transaction, so the four record sets agree with each other.
+    const tx = this._tx(ALL_STORES);
+    const [logs, transactions, lineItems, settings] = await Promise.all(
+      ALL_STORES.map((name) => req(tx.objectStore(name).getAll()))
+    );
     return {
       format: 'tokotally-backup',
       version: 1,
@@ -462,22 +449,27 @@ export class Database {
       throw new Error('That backup has no logs in it — nothing was changed');
     }
 
-    const names = [
-      STORES.logs,
-      STORES.transactions,
-      STORES.lineItems,
-      STORES.settings,
-    ];
-    const tx = this._tx(names, 'readwrite');
-    for (const n of names) tx.objectStore(n).clear();
-    for (const r of payload.logs) tx.objectStore(STORES.logs).put(r);
-    for (const r of payload.transactions) {
-      tx.objectStore(STORES.transactions).put(r);
+    const tx = this._tx(ALL_STORES, 'readwrite');
+    for (const name of ALL_STORES) {
+      const store = tx.objectStore(name);
+      store.clear();
+      for (const record of payload[name]) store.put(record);
     }
-    for (const r of payload.lineItems) tx.objectStore(STORES.lineItems).put(r);
-    for (const r of payload.settings) tx.objectStore(STORES.settings).put(r);
     await done(tx);
   }
+}
+
+/** A sale's stored fields, each held to its type. */
+function saleRow(record) {
+  return {
+    logId: record.logId,
+    seqNo: record.seqNo,
+    total: Number(record.total),
+    createdAt: String(record.createdAt),
+    saleDate: String(record.saleDate || ''),
+    // Sales written before PPN existed have no rate: they were untaxed.
+    ppnRate: Number(record.ppnRate) || 0,
+  };
 }
 
 // ----- backup parsing ---------------------------------------------------
@@ -500,70 +492,65 @@ function finite(value) {
 }
 
 /**
+ * The records that have a key and that `belongs` accepts, by key. The first
+ * one wins when a key repeats.
+ */
+function byKey(records, keyFor, belongs = () => true) {
+  const found = new Map();
+  for (const record of asArray(records)) {
+    const key = keyFor(record);
+    if (key !== null && !found.has(key) && belongs(record)) {
+      found.set(key, record);
+    }
+  }
+  return found;
+}
+
+/**
  * Turn a backup payload into the four record sets, dropping anything
  * unusable: rows without a key, and rows orphaned from their parent
  * (a transaction whose log is missing, a line whose sale is missing).
  * An orphan would be invisible in every log yet still occupy storage.
  */
 function parseBackup(data) {
-  const logs = [];
-  const seenLogs = new Set();
-  for (const r of asArray(data.logs)) {
-    const id = keyOf(r);
-    if (id === null || seenLogs.has(id)) continue;
-    seenLogs.add(id);
-    logs.push({
-      id,
-      name: String(r.name ?? '').trim() || `Log ${id}`,
-      created_at: String(r.created_at ?? ''),
-    });
-  }
-
-  const transactions = [];
-  const seenTxns = new Set();
-  for (const r of asArray(data.transactions)) {
-    const id = keyOf(r);
-    if (id === null || seenTxns.has(id)) continue;
-    if (!seenLogs.has(r.logId)) continue; // belongs to no restored log
-    seenTxns.add(id);
-    transactions.push({
-      id,
-      logId: r.logId,
-      seqNo: Math.max(0, Math.trunc(finite(r.seqNo))),
-      total: finite(r.total),
-      createdAt: String(r.createdAt ?? ''),
-      saleDate: String(r.saleDate ?? ''),
-      ppnRate: finite(r.ppnRate),
-    });
-  }
-
-  const lineItems = [];
-  const seenLines = new Set();
-  for (const r of asArray(data.lineItems)) {
-    const id = keyOf(r);
-    if (id === null || seenLines.has(id)) continue;
-    if (!seenTxns.has(r.transactionId)) continue; // belongs to no sale
-    seenLines.add(id);
-    const line = {
-      id,
-      transactionId: r.transactionId,
-      qty: finite(r.qty),
-      price: finite(r.price),
-      discount: String(r.discount ?? ''),
-    };
-    lineItems.push(keepQtyText(line, r.qtyText));
-  }
-
+  const logs = byKey(data.logs, keyOf);
+  const sales = byKey(data.transactions, keyOf, (r) => logs.has(r.logId));
+  const lines = byKey(data.lineItems, keyOf, (r) => sales.has(r.transactionId));
   // Settings are keyed by name and read back through their own coercion
   // (see SettingsStore), so only the shape is enforced here.
-  const settings = [];
-  const seenKeys = new Set();
-  for (const r of asArray(data.settings)) {
-    const key = String(r && r.key ? r.key : '');
-    if (!key || seenKeys.has(key)) continue;
-    seenKeys.add(key);
-    settings.push({ key, value: String(r.value ?? '') });
-  }
+  const settings = byKey(data.settings, (r) => String(r?.key || '') || null);
 
-  return { logs, transactions, lineItems, settings };
+  return {
+    logs: [...logs].map(([id, r]) => ({
+      id,
+      name: String(r.name ?? '').trim() || `Log ${id}`,
+    })),
+    transactions: [...sales].map(([id, r]) => ({
+      id,
+      ...saleRow({
+        logId: r.logId,
+        seqNo: Math.max(0, Math.trunc(finite(r.seqNo))),
+        total: finite(r.total),
+        createdAt: r.createdAt ?? '',
+        saleDate: r.saleDate,
+        ppnRate: finite(r.ppnRate),
+      }),
+    })),
+    lineItems: [...lines].map(([id, r]) =>
+      keepQtyText(
+        {
+          id,
+          transactionId: r.transactionId,
+          qty: finite(r.qty),
+          price: finite(r.price),
+          discount: String(r.discount ?? ''),
+        },
+        r.qtyText
+      )
+    ),
+    settings: [...settings].map(([key, r]) => ({
+      key,
+      value: String(r.value ?? ''),
+    })),
+  };
 }

@@ -14,7 +14,10 @@
 
 const DURATION = 180;
 
-const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+/** Whether the system asks for less motion; read `.matches` when needed. */
+export const reducedMotion = window.matchMedia(
+  '(prefers-reduced-motion: reduce)'
+);
 
 function outCubic(t) {
   return 1 - Math.pow(1 - t, 3);
@@ -46,7 +49,8 @@ export function tweenNumber(render) {
   }
 
   function step(now) {
-    const t = Math.min(1, (now - startedAt) / DURATION);
+    // The first frame can carry a time from just before set() was called.
+    const t = Math.max(0, Math.min(1, (now - startedAt) / DURATION));
     if (t >= 1) {
       settle();
       return;
@@ -69,7 +73,7 @@ export function tweenNumber(render) {
 
       target = next;
 
-      if (!animate || reduceMotion?.matches) {
+      if (!animate || reducedMotion.matches) {
         settle();
         return;
       }

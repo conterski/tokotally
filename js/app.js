@@ -39,7 +39,6 @@ const refs = {
   itemsScroll: $('#itemsScroll'),
   itemRows: $('#itemRows'),
   grandTotal: $('#grandTotal'),
-  breakdown: $('#breakdown'),
   subtotalValue: $('#subtotalValue'),
   ppnLabel: $('#ppnLabel'),
   ppnValue: $('#ppnValue'),
@@ -49,6 +48,7 @@ const refs = {
   completeBtnLabel: $('#completeBtnLabel'),
   // ledger pane
   logPicker: $('#logPicker'),
+  newLogBtn: $('#newLogBtn'),
   logName: $('#logName'),
   copyBtn: $('#copyBtn'),
   clearLogBtn: $('#clearLogBtn'),
@@ -58,6 +58,8 @@ const refs = {
   kpiToday: $('#kpiToday'),
   logScroll: $('#logScroll'),
   logRows: $('#logRows'),
+  undoBar: $('#undoBar'),
+  undoBtn: $('#undoBtn'),
   logEmpty: $('#logEmpty'),
   runningTotal: $('#runningTotal'),
   numpad: $('#numpad'),
@@ -117,6 +119,7 @@ function shortcutRows(entryFlow) {
     ['←  →', 'Move between Qty and Price at a field edge'],
     ['Tab', 'Next field'],
     ['Esc', 'Clear the entry (with undo) · close a dialog'],
+    ['Ctrl+Z', 'Undo the last 5 deletes, moves and clears'],
     ['?  /  F1', 'Show or hide this help'],
   ];
 }
@@ -131,6 +134,15 @@ async function main() {
   // Touch devices get the in-app number pad instead of the OS keyboard.
   const touch = isTouch();
 
+  // Take back the newest step in the history: from the toast, the ledger's
+  // button or Ctrl+Z. Each press goes one step further.
+  const undoLast = async () => {
+    const message = await ledger.history.undo();
+    if (!message) return;
+    if (isMenuOpen()) ledgerPane.openLogMenu(); // redraw the open list
+    showToast(message, ledger.history.count ? undoLast : null, 'Undo more');
+  };
+
   const salePane = new SalePane({
     sale,
     settings,
@@ -138,6 +150,7 @@ async function main() {
     useNumpad: touch,
     onOpenSettings: () => drawer.open(),
     onToast: showToast,
+    onUndo: undoLast,
     // Keeps the pad on the field this pane just moved to — notably the
     // first Qty after a sale is completed.
     onFieldFocused: (field) => numpad.attach(field),
@@ -149,6 +162,7 @@ async function main() {
     settings,
     refs,
     onToast: showToast,
+    onUndo: undoLast,
     onBackToSale: () => salePane.focusEntryQty(),
     onEditStarted: () => {
       showView('sale');
@@ -176,6 +190,7 @@ async function main() {
       sale.cancelEdit();
       await settings.reload();
       await logs.reload();
+      ledger.history.clear(); // its steps were about the old data
     },
   });
 
@@ -192,10 +207,11 @@ async function main() {
   drawer.init();
   numpad.init();
 
-  wireHelp();
+  refs.helpClose.addEventListener('click', () => refs.helpDialog.close());
   buildHelp(settings.entryFlow);
   wireTabs(ledgerPane);
   wireShortcuts({ sale, salePane, drawer });
+  wireUndoKey(undoLast);
   wireEntryFocus(salePane);
   applyTheme(settings);
   applyScale();
@@ -284,14 +300,6 @@ function buildHelp(entryFlow) {
   refs.keysList.replaceChildren(frag);
 }
 
-function wireHelp() {
-  refs.helpClose.addEventListener('click', () => refs.helpDialog.close());
-  refs.helpDialog.addEventListener('cancel', (e) => {
-    e.preventDefault();
-    refs.helpDialog.close();
-  });
-}
-
 /** Phone-only: which pane is on screen. A wide window shows both. */
 function showView(view) {
   refs.app.dataset.view = view;
@@ -312,19 +320,15 @@ function wireTabs(ledgerPane) {
 function wireShortcuts({ sale, salePane, drawer }) {
   document.addEventListener('keydown', (e) => {
     // Ctrl/Cmd+Enter completes the sale from anywhere.
-    if (
-      (e.key === 'Enter' || e.key === 'Return') &&
-      (e.ctrlKey || e.metaKey) &&
-      !anyDialogOpen()
-    ) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !anyDialogOpen()) {
       e.preventDefault();
       sale.completeSale();
       return;
     }
 
     if (e.key === 'Escape') {
-      // A dialog handles its own Esc through the native cancel event;
-      // stay out of its way so Esc doesn't also clear the entry.
+      // A dialog closes on Esc by itself; stay out of its way so Esc
+      // doesn't also clear the entry.
       if (anyDialogOpen()) return;
       if (isMenuOpen()) {
         closeMenu();
@@ -338,13 +342,33 @@ function wireShortcuts({ sale, salePane, drawer }) {
     }
 
     if (e.key === 'F1' || e.key === '?') {
+      const shown = refs.helpDialog.open;
       // '?' must stay typable in the free-text fields (a log name, the
       // currency symbol); the numeric line fields reject it anyway.
-      if (e.key === '?' && (anyDialogOpen() || inFreeTextField())) return;
+      if (e.key === '?' && !shown && (anyDialogOpen() || inFreeTextField())) {
+        return;
+      }
       e.preventDefault();
-      if (refs.helpDialog.open) refs.helpDialog.close();
+      if (shown) refs.helpDialog.close();
       else refs.helpDialog.showModal();
     }
+  });
+}
+
+/**
+ * Ctrl+Z (⌘Z) takes back the last action. A field with typing of its own
+ * keeps the key, to undo that first.
+ */
+function wireUndoKey(undoLast) {
+  const typed = new WeakSet();
+  document.addEventListener('focusin', (e) => typed.delete(e.target));
+  document.addEventListener('input', (e) => typed.add(e.target));
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+    if (e.key.toLowerCase() !== 'z' || anyDialogOpen()) return;
+    if (typed.has(document.activeElement)) return;
+    e.preventDefault();
+    undoLast();
   });
 }
 

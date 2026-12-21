@@ -25,7 +25,6 @@ from backend.dates import format_date_display, parse_user_date  # noqa: E402
 from backend.discounts import discount_factor           # noqa: E402
 from backend.expression import evaluate                 # noqa: E402
 from backend.money import PPN_RATE, line_total, sale_total  # noqa: E402
-from backend.money import PPN_RATE, sale_total          # noqa: E402
 
 DISCOUNTS = [
     "", "0", "10", "10+5", "10+5+3", "50+50", "100", "12,5", "12.5",

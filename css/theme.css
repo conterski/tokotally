@@ -54,14 +54,15 @@
 
   /* --- accent (overwritten from the persisted setting) -------------- */
   --accent: #2dd4bf;
-  /* Text drawn on top of an accent fill. The accent palette is light, so
-     this tracks the page background like the QML button does. */
+  /* Text drawn on top of an accent fill, the same in both themes. The
+     desktop app paints it in Theme.bg, which in light mode is near-white on
+     a mid-tone accent — about 1.8:1. Every accent in the palette is light
+     enough that dark text is the readable choice either way. */
   --on-accent: #0e1116;
 }
 
 /* --- dark surfaces (the default) ------------------------------------ */
-:root,
-:root[data-theme='dark'] {
+:root {
   --bg: #0e1116;
   --surface: #151a21;
   --surface-alt: #1b212a;
@@ -74,7 +75,6 @@
   --divider: rgba(255, 255, 255, 0.07);
   --danger: #f87171;
   --scrim: rgba(0, 0, 0, 0.45);
-  --on-accent: #0e1116;
 }
 
 /* --- light surfaces (an intentional palette, not an inversion) ------- */
@@ -91,11 +91,6 @@
   --divider: rgba(0, 0, 0, 0.08);
   --danger: #dc2626;
   --scrim: rgba(0, 0, 0, 0.35);
-  /* Deliberately still dark. The desktop app paints accent-button text in
-     Theme.bg, which in light mode is near-white on a mid-tone accent —
-     about 1.8:1. Every accent in the palette is light enough that dark
-     text is the readable choice in both themes. */
-  --on-accent: #0e1116;
 }
 
 /* Honour a system preference for reduced motion: every transition in the

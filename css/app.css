@@ -67,10 +67,6 @@ button {
   overscroll-behavior: contain;
 }
 
-.muted {
-  color: var(--text-muted);
-}
-
 .hidden {
   display: none !important;
 }
@@ -124,9 +120,20 @@ button {
   grid-row: 3;
 }
 
-.bottombar,
-.ledger-foot {
+.bottombar {
   grid-row: 4;
+}
+
+/* Its own row above the Total, empty (and no height) with nothing to undo. */
+.undo-bar {
+  grid-row: 4;
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--space-xs) var(--space-lg);
+}
+
+.ledger-foot {
+  grid-row: 5;
 }
 
 .pane-divider {
@@ -255,8 +262,6 @@ button {
   background: var(--hover);
 }
 
-/* The stacked halves are short, so they run the full width of their
-   cell — a wide, shallow target is still an easy thumb hit. */
 .icon--nav {
   font-size: 10px;
 }
@@ -309,10 +314,6 @@ button {
   color: var(--text-secondary);
 }
 
-.np-key--util:disabled {
-  opacity: 0.3;
-}
-
 /* An operator key is two triangles sharing one cell: + or × upper-right,
    − or ÷ lower-left, divided top-left to bottom-right. clip-path clips
    hit-testing as well as paint, so each half only answers taps inside
@@ -342,8 +343,6 @@ button {
 .np-split__half {
   position: absolute;
   inset: 0;
-  min-height: 0;
-  border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--text-secondary);
@@ -725,7 +724,6 @@ button {
   grid-area: tot;
   text-align: right;
   font-size: var(--font-md);
-  color: var(--text-primary);
 }
 
 .item-row__total--zero {
@@ -746,8 +744,7 @@ button {
 }
 
 .item-row:hover .item-row__remove,
-.item-row:focus-within .item-row__remove,
-.item-row__remove:focus-visible {
+.item-row:focus-within .item-row__remove {
   opacity: 1;
 }
 
@@ -804,7 +801,6 @@ button {
   gap: calc(12px * var(--scale));
   font-size: calc(12px * var(--scale));
   color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
   line-height: 1.5;
 }
 
@@ -836,16 +832,22 @@ button {
 /* ==================================================================== */
 /* ledger pane                                                          */
 /* ==================================================================== */
-.pane--ledger {
-  border-left: 0;
-}
-
 .ledger-head {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
   padding: var(--space-lg);
   padding-bottom: 0;
+}
+
+.ledger-head__log {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.ledger-head__log .icon-btn {
+  flex-shrink: 0;
 }
 
 .log-picker {
@@ -1104,10 +1106,6 @@ button {
   font-weight: 600;
 }
 
-.menu__item--danger {
-  color: var(--danger);
-}
-
 /* A row with its own buttons at the right (each log in the log picker):
    the name takes what is left and elides. */
 .menu__row {
@@ -1226,11 +1224,6 @@ dialog::backdrop {
 
 .sheet--narrow {
   width: min(calc(340px * var(--scale)), calc(100vw - 2 * var(--space-lg)));
-}
-
-/* Centre the modal dialogs in the viewport. */
-dialog.centered {
-  margin: auto;
 }
 
 .sheet__title {
@@ -1387,6 +1380,7 @@ dialog.centered {
 }
 
 .icon--gear,
+.icon--plus,
 .icon--trash {
   font-size: calc(20px * var(--scale));
 }
@@ -1585,18 +1579,15 @@ dialog.centered {
     white-space: nowrap;
   }
 
+  /* No hover on touch: the remove control is always reachable. */
   .item-row__remove {
     width: 26px;
     height: 26px;
+    opacity: 1;
   }
 
   .icon--cross {
     font-size: 9px;
-  }
-
-  /* No hover on touch: the remove control is always reachable. */
-  .item-row__remove {
-    opacity: 1;
   }
 
   /* Comfortable touch targets for a sale's edit and delete. (The line

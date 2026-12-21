@@ -71,11 +71,10 @@ function textWithInsert(field, ch) {
  *
  * Its own pattern decides — the same one a typed character is checked
  * against — so a key greys out exactly when pressing it would do
- * nothing, and neither Qty's leading-minus rule nor the discount chain's
- * alphabet has to be restated here.
+ * nothing, and no field's alphabet has to be restated here.
  */
 function accepted(field, text) {
-  return !field._pattern || field._pattern.test(text);
+  return field._pattern.test(text);
 }
 
 const FIELD_SELECTOR = '.item-row .input';
@@ -107,13 +106,13 @@ export class Numpad {
     // Open/closed as it was when the toggle was pressed, so a focus
     // change between press and click cannot invert the action.
     this.pressedWhileOpen = null;
-    this.onLayoutChange = onLayoutChange || (() => {});
+    this.onLayoutChange = onLayoutChange;
     // The input the keys write into. Kept separately from document focus
     // so the pad still works if a browser declines a programmatic focus.
     this.field = null;
     // Where to return when the pad is switched back on by hand.
     this.lastField = null;
-    this.keys = new Map();
+    this.signButtons = new Map();
   }
 
   init() {
@@ -123,25 +122,23 @@ export class Numpad {
     // the toggle); its value is the open/closed state.
     this.app.dataset.numpad = 'off';
 
-    if (this.toggleButton) {
-      // Deliberately NOT preventing the default on pointerdown here.
-      // Safari on iOS can swallow the follow-up click when a pointer
-      // default is cancelled, which left the button dead on the device.
-      // Nothing needs cancelling any more: the focus rule below ignores
-      // buttons, so tapping this one cannot disturb the pad.
-      //
-      // The state is captured on press rather than read on click, so
-      // even if something does move focus in between, the tap still does
-      // what the icon showed when the user pressed it.
-      this.toggleButton.addEventListener('pointerdown', () => {
-        this.pressedWhileOpen = this.isOpen;
-      });
-      this.toggleButton.addEventListener('click', () => {
-        const wasOpen = this.pressedWhileOpen ?? this.isOpen;
-        this.pressedWhileOpen = null;
-        this.toggle(wasOpen);
-      });
-    }
+    // Deliberately NOT preventing the default on pointerdown here.
+    // Safari on iOS can swallow the follow-up click when a pointer
+    // default is cancelled, which left the button dead on the device.
+    // Nothing needs cancelling any more: the focus rule below ignores
+    // buttons, so tapping this one cannot disturb the pad.
+    //
+    // The state is captured on press rather than read on click, so
+    // even if something does move focus in between, the tap still does
+    // what the icon showed when the user pressed it.
+    this.toggleButton.addEventListener('pointerdown', () => {
+      this.pressedWhileOpen = this.isOpen;
+    });
+    this.toggleButton.addEventListener('click', () => {
+      const wasOpen = this.pressedWhileOpen ?? this.isOpen;
+      this.pressedWhileOpen = null;
+      this.toggle(wasOpen);
+    });
 
     // Follow focus into the line items, and step aside for a field that
     // genuinely needs the system keyboard (the sale date, the settings
@@ -244,12 +241,12 @@ export class Numpad {
       // on press and the caret (and the whole Enter flow) would be lost.
       button.addEventListener('pointerdown', (e) => e.preventDefault());
       button.addEventListener('click', () => this.press(key));
-      this.keys.set(key.id || key.area, button);
 
       if (!key.split) {
         pad.append(button);
         continue;
       }
+      this.signButtons.set(key.id, button);
       let split = splits.get(key.area);
       if (!split) {
         split = el('div', {
@@ -357,10 +354,10 @@ export class Numpad {
     const field = this.field;
     if (!field) return;
     for (const { id, ch } of SIGN_KEYS) {
-      const button = this.keys.get(id);
-      if (button) {
-        button.disabled = !accepted(field, textWithInsert(field, ch));
-      }
+      this.signButtons.get(id).disabled = !accepted(
+        field,
+        textWithInsert(field, ch)
+      );
     }
   }
 
@@ -376,25 +373,23 @@ export class Numpad {
    * re-fires focusin and brings the pad right back — otherwise a field
    * that still held focus could never reopen it.
    *
-   * @param wasOpen state at press time; falls back to the current state.
+   * @param wasOpen whether the pad was open when the button was pressed.
    */
-  toggle(wasOpen = this.isOpen) {
-    if (!this.enabled) return;
+  toggle(wasOpen) {
     if (wasOpen) {
       this.field?.blur();
       this.detach();
       return;
     }
-    const target =
-      this.lastField && this.lastField.isConnected
-        ? this.lastField
-        : document.querySelector(FIELD_SELECTOR);
+    const target = this.lastField?.isConnected
+      ? this.lastField
+      : document.querySelector(FIELD_SELECTOR);
     // Show the pad even with no field to return to; the next tap on a
     // row will bind it.
     this.setOpen(true);
     if (!target) return;
     target.focus({ preventScroll: true });
-    target.select?.();
+    target.select();
     // focus() normally fires focusin, which attaches; attach anyway so
     // the pad still binds where that focus is refused.
     this.attach(target);
@@ -411,7 +406,6 @@ export class Numpad {
 
   /** The triangle points up to raise the pad, down to dismiss it. */
   renderToggle() {
-    if (!this.toggleButton) return;
     const open = this.isOpen;
     this.toggleButton.setAttribute('aria-pressed', String(open));
     this.toggleButton.setAttribute(
@@ -457,25 +451,16 @@ export class Numpad {
     }
     const start = field.selectionStart ?? field.value.length;
     const end = field.selectionEnd ?? start;
-    let next;
-    let caret;
-    if (start !== end) {
-      next = field.value.slice(0, start) + field.value.slice(end);
-      caret = start;
-    } else if (start > 0) {
-      next = field.value.slice(0, start - 1) + field.value.slice(start);
-      caret = start - 1;
-    } else {
-      return;
-    }
-    this.commit(next, caret);
+    // Over the selection if there is one, else the character before.
+    const from = start === end ? start - 1 : start;
+    if (from < 0) return;
+    this.commit(field.value.slice(0, from) + field.value.slice(end), from);
   }
 
   /** Write the new text and let the field's normal input path run. */
   commit(text, caret) {
     const field = this.field;
     field.value = text;
-    field.dataset.prev = text;
     field.setSelectionRange(caret, caret);
     field.dispatchEvent(new Event('input', { bubbles: true }));
     this.renderSignKeys();

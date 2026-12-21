@@ -45,7 +45,6 @@ class Emitter {
   on(event, fn) {
     if (!this._handlers.has(event)) this._handlers.set(event, new Set());
     this._handlers.get(event).add(fn);
-    return () => this._handlers.get(event).delete(fn);
   }
 
   emit(event, detail) {
@@ -109,14 +108,14 @@ export class SettingsStore extends Emitter {
     this.currency = String(values.currency || 'Rp');
     this.accent = validAccent(values.accent);
     this.darkMode = (values.dark_mode ?? '1') === '1';
-    this.discountEnabled = (values.discount_enabled ?? '0') === '1';
+    this.discountEnabled = values.discount_enabled === '1';
     // Lock Qty to 1: the Qty cells are disabled and entry goes price to
     // price. A line that already has another quantity keeps it.
-    this.qtyLocked = (values.qty_locked ?? '0') === '1';
+    this.qtyLocked = values.qty_locked === '1';
     // Charge PPN on the sale being composed. Off by default, for the same
     // reason. Only the *setting* is a switch: what each sale was actually
     // charged is stored with it as a rate (see core.js).
-    this.ppnEnabled = (values.ppn_enabled ?? '0') === '1';
+    this.ppnEnabled = values.ppn_enabled === '1';
     // How Enter walks the grid. 'row' is the desktop app's zig-zag —
     // Qty, Price, down to the next line. 'column' fills the whole Qty
     // column first, then the whole Price column.
@@ -129,65 +128,56 @@ export class SettingsStore extends Emitter {
 
   /** Re-read every preference from storage (after a backup restore). */
   async reload() {
+    const discounted = this.discountEnabled;
     this._adopt(await this._db.allSettings());
+    // Restored with discounts off: strip them from the entry, as the
+    // toggle does, or they would still count while hidden.
+    if (discounted && !this.discountEnabled) this.emit('discountsOff');
     this.emit('changed');
   }
 
-  async _write(key, value) {
-    await this._db.setSetting(key, value);
-    this.emit('changed');
+  /**
+   * Take a new value for one preference, persist it and say so. False when
+   * it is the value already held.
+   */
+  _set(prop, key, value) {
+    if (value === this[prop]) return false;
+    this[prop] = value;
+    this._db
+      .setSetting(key, typeof value === 'boolean' ? Number(value) : value)
+      .then(() => this.emit('changed'));
+    return true;
   }
 
   setDecimals(v) {
-    const next = clampDecimals(v, this.decimals);
-    if (next === this.decimals) return;
-    this.decimals = next;
-    this._write('decimals', String(next));
+    this._set('decimals', 'decimals', clampDecimals(v, this.decimals));
   }
 
   setCurrency(v) {
-    const next = String(v).trim() || 'Rp';
-    if (next === this.currency) return;
-    this.currency = next;
-    this._write('currency', next);
+    this._set('currency', 'currency', String(v).trim() || 'Rp');
   }
 
   setAccent(v) {
-    const next = validAccent(v, this.accent);
-    if (next === this.accent) return;
-    this.accent = next;
-    this._write('accent', next);
+    this._set('accent', 'accent', validAccent(v, this.accent));
   }
 
   setDarkMode(v) {
-    const next = Boolean(v);
-    if (next === this.darkMode) return;
-    this.darkMode = next;
-    this._write('dark_mode', next ? '1' : '0');
+    this._set('darkMode', 'dark_mode', Boolean(v));
   }
 
   setDiscountEnabled(v) {
-    const next = Boolean(v);
-    if (next === this.discountEnabled) return;
-    this.discountEnabled = next;
+    const changed = this._set('discountEnabled', 'discount_enabled', Boolean(v));
     // Told straight away, not on 'changed': only this step, on to off,
     // strips the discounts already entered.
-    if (!next) this.emit('discountsOff');
-    this._write('discount_enabled', next ? '1' : '0');
+    if (changed && !this.discountEnabled) this.emit('discountsOff');
   }
 
   setQtyLocked(v) {
-    const next = Boolean(v);
-    if (next === this.qtyLocked) return;
-    this.qtyLocked = next;
-    this._write('qty_locked', next ? '1' : '0');
+    this._set('qtyLocked', 'qty_locked', Boolean(v));
   }
 
   setPpnEnabled(v) {
-    const next = Boolean(v);
-    if (next === this.ppnEnabled) return;
-    this.ppnEnabled = next;
-    this._write('ppn_enabled', next ? '1' : '0');
+    this._set('ppnEnabled', 'ppn_enabled', Boolean(v));
   }
 
   /**
@@ -204,10 +194,7 @@ export class SettingsStore extends Emitter {
   }
 
   setEntryFlow(v) {
-    const next = v === 'column' ? 'column' : 'row';
-    if (next === this.entryFlow) return;
-    this.entryFlow = next;
-    this._write('entry_flow', next);
+    this._set('entryFlow', 'entry_flow', v === 'column' ? 'column' : 'row');
   }
 
   /** Format helpers bound to the current preferences. */
@@ -232,26 +219,29 @@ export class LogsStore extends Emitter {
     this._ledger = ledger;
     this.logs = [];
     this.currentLogId = -1;
-    // What the Undo toast would put back: the last deleted log.
-    this._removed = null;
   }
 
   static async create(db, ledger) {
     const store = new LogsStore(db, ledger);
-    store.logs = await db.allLogs();
-    // Restore the persisted active log, falling back to the first if the
-    // stored id is stale (that log was deleted, or the data was imported).
-    const stored = await db.getSetting(SELECTED_KEY);
-    store.currentLogId = store._coerceCurrent(stored);
-    await ledger.setLog(store.currentLogId);
-    await db.setSetting(SELECTED_KEY, String(store.currentLogId));
+    await store.reload();
     return store;
   }
 
-  _coerceCurrent(stored) {
-    const ids = this.logs.map((l) => l.id);
-    const wanted = Number.parseInt(stored, 10);
-    return ids.includes(wanted) ? wanted : ids[0];
+  /**
+   * Read the logs from storage (at start-up, or after a backup restore) and
+   * show the remembered one.
+   */
+  async reload() {
+    this.logs = await this._db.allLogs();
+    // Falls back to the first if the stored id is stale (that log was
+    // deleted, or the data was imported).
+    const wanted = Number.parseInt(await this._db.getSetting(SELECTED_KEY), 10);
+    this.currentLogId = this.logs.some((l) => l.id === wanted)
+      ? wanted
+      : this.logs[0].id;
+    await this._db.setSetting(SELECTED_KEY, this.currentLogId);
+    await this._ledger.setLog(this.currentLogId);
+    this.emit('changed');
   }
 
   get count() {
@@ -259,23 +249,22 @@ export class LogsStore extends Emitter {
   }
 
   get currentLogName() {
-    const log = this.logs.find((l) => l.id === this.currentLogId);
-    return log ? log.name : '';
+    return this.logs.find((l) => l.id === this.currentLogId)?.name ?? '';
   }
 
   /**
    * True if a log other than `exceptId` is already called `name`. Capitals
    * don't tell two logs apart in the picker, so they don't here either.
    */
-  isNameTaken(name, exceptId = -1) {
+  isNameTaken(name, exceptId) {
     const wanted = String(name).trim().toLowerCase();
     return this.logs.some(
-      (l) => l.id !== Number(exceptId) && l.name.trim().toLowerCase() === wanted
+      (l) => l.id !== exceptId && l.name.trim().toLowerCase() === wanted
     );
   }
 
   /** The next free "Log N" (counting alone repeats after a delete). */
-  _defaultName() {
+  defaultName() {
     let n = this.logs.length + 1;
     while (this.isNameTaken(`Log ${n}`)) n += 1;
     return `Log ${n}`;
@@ -283,11 +272,10 @@ export class LogsStore extends Emitter {
 
   /** Make `logId` the active log — ledger view and save target both. */
   async selectLog(logId) {
-    logId = Number(logId);
     if (logId === this.currentLogId) return;
     if (!this.logs.some((l) => l.id === logId)) return;
     this.currentLogId = logId;
-    await this._db.setSetting(SELECTED_KEY, String(logId));
+    await this._db.setSetting(SELECTED_KEY, logId);
     await this._ledger.setLog(logId);
     this.emit('changed');
   }
@@ -297,102 +285,165 @@ export class LogsStore extends Emitter {
    * already has is refused (the name dialog says so first).
    */
   async createLog(name) {
-    const clean = String(name).trim() || this._defaultName();
+    const clean = String(name).trim() || this.defaultName();
     if (this.isNameTaken(clean)) return;
     const record = await this._db.createLog(clean);
     this.logs.push(record);
-    this.emit('changed');
-    // Force the switch: selectLog short-circuits on an unchanged id.
-    this.currentLogId = -1;
     await this.selectLog(record.id);
   }
 
   async renameLog(logId, name) {
     const clean = String(name).trim();
-    const log = this.logs.find((l) => l.id === Number(logId));
+    const log = this.logs.find((l) => l.id === logId);
     if (!log || !clean || this.isNameTaken(clean, log.id)) return;
     await this._db.renameLog(log.id, clean);
     log.name = clean;
     this.emit('changed');
   }
 
-  /** Delete a log and its contents; always keep at least one alive. */
+  /**
+   * Delete a log and its contents; always keep at least one alive. Resolves
+   * to its name, cut to fit a notice, or '' when nothing was deleted.
+   */
   async deleteLog(logId) {
-    logId = Number(logId);
-    const at = this.logs.findIndex((l) => l.id === logId);
-    if (at < 0 || this.logs.length <= 1) return;
-    // Read it all first, for undoDeleteLog: there is no confirm box.
-    const rows = await this._db.allTransactions(logId);
-    const sales = await Promise.all(
-      rows.map(async (record) => ({
-        record,
-        items: await this._db.getLineItems(record.id),
-      }))
+    const log = this.logs.find((l) => l.id === logId);
+    if (!log || this.logs.length <= 1) return '';
+    // Read it all first, for Undo: there is no confirm box.
+    const sales = await this._db.withLines(
+      await this._db.allTransactions(logId)
     );
-    this._removed = {
-      log: this.logs[at],
-      sales,
-      wasCurrent: logId === this.currentLogId,
-    };
+    const wasCurrent = logId === this.currentLogId;
     await this._db.deleteLog(logId);
-    this.logs.splice(at, 1);
-    this.emit('changed');
-    if (logId === this.currentLogId) {
-      this.currentLogId = -1;
-      await this.selectLog(this.logs[0].id);
-    }
+    this.logs = this.logs.filter((l) => l !== log);
+    if (logId === this.currentLogId) await this.selectLog(this.logs[0].id);
+    else this.emit('changed');
+    // Where the view fell back to, if it had to.
+    const fallback = wasCurrent ? this.currentLogId : null;
+    const name = shortName(log.name);
+    this._ledger.history.push(`delete log “${name}”`, () =>
+      this._restoreLog(log, sales, fallback)
+    );
+    return name;
   }
 
   /**
-   * Put back the log deleteLog removed last, sales and all. If it was the
-   * active log it becomes active again.
+   * Put back a deleted log, sales and all. If it was the one on screen it
+   * comes back there, unless another has been picked in the meantime.
    */
-  async undoDeleteLog() {
-    const removed = this._removed;
-    this._removed = null;
-    if (!removed) return;
-    const { log, sales, wasCurrent } = removed;
-    await this._db.restoreLog(log, sales);
+  async _restoreLog(log, sales, fallback) {
+    let name = log.name;
+    for (let n = 2; this.isNameTaken(name); n += 1) {
+      name = `${log.name} (${n})`; // taken by a newer log
+    }
+    const restored = { ...log, name };
+    await this._db.restoreLog(restored, sales);
     // Back to its old place: the picker is in creation (id) order.
-    this.logs.push(log);
+    this.logs.push(restored);
     this.logs.sort((a, b) => a.id - b.id);
     this.emit('changed');
-    if (wasCurrent) await this.selectLog(log.id);
+    if (fallback === this.currentLogId) await this.selectLog(restored.id);
+    return `Log “${shortName(name)}” restored`;
+  }
+}
+
+// =====================================================================
+// Undo
+// =====================================================================
+/** A log name cut to fit a notice. */
+export function shortName(name) {
+  return name.length > 24 ? `${name.slice(0, 23)}…` : name;
+}
+
+/**
+ * The undoable actions, newest last, shared by the three stores below.
+ *
+ * Undo only works backwards, newest first, so each step can count on the
+ * data being as that action left it (sales logged since are the one
+ * exception, see LedgerStore._restoreSales). Held in memory only: closing
+ * the app forgets it.
+ */
+export class UndoHistory extends Emitter {
+  static LIMIT = 5;
+
+  constructor() {
+    super();
+    this._steps = [];
+    this._queue = Promise.resolve();
   }
 
-  /** Re-read logs from storage (after a backup restore). */
-  async reload() {
-    this.logs = await this._db.allLogs();
-    const stored = await this._db.getSetting(SELECTED_KEY);
-    this.currentLogId = this._coerceCurrent(stored);
-    await this._db.setSetting(SELECTED_KEY, String(this.currentLogId));
-    await this._ledger.setLog(this.currentLogId);
+  get count() {
+    return this._steps.length;
+  }
+
+  /** What the next undo would take back. */
+  get label() {
+    return this._steps.at(-1)?.label ?? '';
+  }
+
+  /** Remember an action. `revert` takes it back and says what it did. */
+  push(label, revert) {
+    this._steps.push({ label, revert });
+    this._steps.splice(0, this._steps.length - UndoHistory.LIMIT);
     this.emit('changed');
+  }
+
+  /** Forget everything: the data was replaced from under the steps. */
+  clear() {
+    this._steps = [];
+    this.emit('changed');
+  }
+
+  /** Take back the newest action; resolves to '' when there is none. */
+  undo() {
+    const step = this._steps.pop();
+    if (!step) return Promise.resolve('');
+    this.emit('changed');
+    // Two quick presses take turns rather than writing over each other.
+    const done = this._queue.then(step.revert);
+    this._queue = done.catch(() => {});
+    return done;
   }
 }
 
 // =====================================================================
 // Ledger
 // =====================================================================
+/** What these sales come to. */
+const sumTotals = (rows) => rows.reduce((sum, r) => sum + r.total, 0);
+
+/** Give `rows`, in their order, `numbers`; returns the [id, No.] that changed. */
+function deal(rows, numbers) {
+  const changed = [];
+  rows.forEach((record, i) => {
+    if (record.seqNo === numbers[i]) return;
+    record.seqNo = numbers[i];
+    changed.push([record.id, record.seqNo]);
+  });
+  return changed;
+}
+
 export class LedgerStore extends Emitter {
   constructor(db) {
     super();
     this._db = db;
     this.rows = [];
     this.currentLogId = null;
-    // What the Undo toast would put back: the sales the last delete or
-    // clear removed, each with its list position and line items.
-    this._removed = [];
+    // What Undo can take back, here and in the other stores.
+    this.history = new UndoHistory();
   }
 
   /** Switch the ledger to show (and write to) `logId`. */
   async setLog(logId) {
-    this.currentLogId = Number(logId);
-    this._removed = []; // belonged to the log we are leaving
-    this.rows = await this._db.allTransactions(this.currentLogId);
+    this.currentLogId = logId;
+    this.rows = await this._db.allTransactions(logId);
     // `reset` tells the view the whole list was replaced, so it should
     // jump to the newest sale rather than hold the old scroll position.
-    this.emit('structure', { reset: true });
+    this._announce({ reset: true });
+  }
+
+  /** The rows changed: the list and the figures over it need redrawing. */
+  _announce(detail) {
+    this.emit('structure', detail);
     this.emit('kpis');
   }
 
@@ -400,7 +451,7 @@ export class LedgerStore extends Emitter {
   // rows are already in memory, so a reduce cannot drift out of sync with
   // them the way a running counter can.
   get runningTotal() {
-    return this.rows.reduce((s, r) => s + Number(r.total), 0);
+    return sumTotals(this.rows);
   }
 
   get count() {
@@ -413,9 +464,7 @@ export class LedgerStore extends Emitter {
    */
   get todayTotal() {
     const today = todayIso();
-    return this.rows
-      .filter((r) => effectiveDate(r) === today)
-      .reduce((s, r) => s + Number(r.total), 0);
+    return sumTotals(this.rows.filter((r) => effectiveDate(r) === today));
   }
 
   refreshToday() {
@@ -438,37 +487,64 @@ export class LedgerStore extends Emitter {
       ppnRate
     );
     this.rows.push(record); // newest at the bottom
-    // A new sale may take a number an undo would bring back (a clear
-    // restarts at 1; deleting the newest frees its number), so it
-    // retires the undo rather than risk two sales with one No.
-    this._removed = [];
-    this.emit('structure', { appended: record.id });
-    this.emit('kpis');
+    this._announce();
   }
 
-  /** Empty the active log entirely, stashing its sales for the Undo toast. */
+  /** Empty the active log entirely, stashing its sales for Undo. */
   async clearLog() {
-    this._removed = await Promise.all(
-      this.rows.map((_, pos) => this._snapshot(pos))
+    if (!this.rows.length) return;
+    const logId = this.currentLogId;
+    await this._remove(
+      this.rows,
+      () => this._db.clearTransactions(logId),
+      'clear log',
+      'Cleared sales restored'
     );
-    await this._db.clearTransactions(this.currentLogId);
-    this.rows = [];
-    this.emit('structure', { reset: true });
-    this.emit('kpis');
   }
 
-  /** Everything the sale panel needs to edit the sale at `row`. */
+  /** Delete one logged sale, stashing it for Undo. */
+  async deleteSale(row) {
+    const record = this.rows[row];
+    if (!record) return;
+    await this._remove(
+      [record],
+      () => this._db.deleteTransaction(record.id),
+      `delete sale No. ${record.seqNo}`,
+      `Sale No. ${record.seqNo} restored`
+    );
+  }
+
+  /**
+   * Take `records` off the active log, through `erase`, stashing them for
+   * Undo. The history lists this as `label`; undoing it reports `restored`.
+   */
+  async _remove(records, erase, label, restored) {
+    const logId = this.currentLogId;
+    const gone = new Set(records);
+    // Marks the sales logged so far: any logged later get a higher id.
+    const newest = this.rows.reduce((max, r) => Math.max(max, r.id), 0);
+    // Read before the delete takes their lines.
+    const removed = await this._db.withLines([...gone]);
+    await erase();
+    if (logId === this.currentLogId) {
+      // A second press can land while the first is still writing; that one
+      // has then taken these off the list and remembered them already.
+      if (!this.rows.some((r) => gone.has(r))) return;
+      this.rows = this.rows.filter((r) => !gone.has(r));
+      this._announce();
+    }
+    this.history.push(
+      label,
+      async () => restored + (await this._restoreSales(logId, removed, newest))
+    );
+  }
+
+  /** Everything the sale panel needs to edit the sale at `row`, or null. */
   async editSnapshot(row) {
-    if (!(row >= 0 && row < this.rows.length)) return null;
-    const rec = this.rows[row];
-    return {
-      id: rec.id,
-      seqNo: rec.seqNo,
-      createdAt: rec.createdAt,
-      saleDate: rec.saleDate || '',
-      ppnRate: rec.ppnRate || 0,
-      items: await this._db.getLineItems(rec.id),
-    };
+    const record = this.rows[row];
+    return record
+      ? { ...record, items: await this._db.getLineItems(record.id) }
+      : null;
   }
 
   /**
@@ -476,7 +552,7 @@ export class LedgerStore extends Emitter {
    * can re-resolve its target at save time even if the list shifted.
    */
   rowForTxnId(txnId) {
-    return this.rows.findIndex((r) => r.id === Number(txnId));
+    return this.rows.findIndex((r) => r.id === txnId);
   }
 
   /**
@@ -493,38 +569,15 @@ export class LedgerStore extends Emitter {
    * off later cannot quietly take 11% off an old total.
    */
   async updateSaleLines(row, seqNo, createdAt, saleDateText, items) {
-    if (!(row >= 0 && row < this.rows.length)) return;
-    const saleDate = parseUserDate(saleDateText);
-    if (saleDate === null) return;
-    const clean = items
-      .filter((it) => Number(it.qty || 0) || Number(it.price || 0))
-      .map((it) =>
-        keepQtyText(
-          {
-            qty: Number(it.qty),
-            price: Number(it.price),
-            discount: String(it.discount || ''),
-          },
-          it.qtyText
-        )
-      );
     const record = this.rows[row];
-    const total = saleTotal(clean, record.ppnRate || 0);
+    const saleDate = parseUserDate(saleDateText);
+    if (!record || saleDate === null) return;
+    const total = saleTotal(items, record.ppnRate);
     if (total === 0) return;
-    await this._db.updateSale(
-      record.id,
-      { total, seqNo, createdAt, saleDate },
-      clean
-    );
-    Object.assign(record, {
-      seqNo: Number(seqNo),
-      total,
-      createdAt: String(createdAt),
-      saleDate,
-      itemCount: clean.length,
-    });
-    this.emit('structure');
-    this.emit('kpis');
+    const changes = { total, seqNo, createdAt, saleDate };
+    await this._db.updateSale(record.id, changes, items);
+    Object.assign(record, changes, { itemCount: items.length });
+    this._announce();
   }
 
   /**
@@ -533,52 +586,87 @@ export class LedgerStore extends Emitter {
    * delete stays a gap. Copy and Print follow the list.
    */
   async moveSale(row, to) {
-    const inRange = (i) => i >= 0 && i < this.rows.length;
-    if (row === to || !inRange(row) || !inRange(to)) return;
+    const written = this._move(row, to);
+    if (!written) return;
+    const logId = this.currentLogId;
+    const { id } = this.rows[to];
+    // Before the write is awaited: the Undo toast is up straight away.
+    this.history.push('move sale', () => this._moveBack(logId, id, row));
+    await written;
+  }
+
+  /** Reorder and renumber; returns the pending write, or null if no move. */
+  _move(row, to) {
+    if (row === to || !this.rows[row] || !this.rows[to]) return null;
     const numbers = this.rows.map((r) => r.seqNo).sort((a, b) => a - b);
     this.rows.splice(to, 0, ...this.rows.splice(row, 1));
-    const changed = [];
-    this.rows.forEach((record, i) => {
-      if (record.seqNo === numbers[i]) return;
-      record.seqNo = numbers[i];
-      changed.push([record.id, record.seqNo]);
-    });
+    const changed = deal(this.rows, numbers);
     // The list first: it was just dropped there, so it mustn't blink back.
     this.emit('structure');
-    await this._db.renumberTransactions(changed);
+    return this._db.renumberTransactions(changed);
   }
 
-  /** Delete one logged sale, stashing it for the Undo toast. */
-  async deleteSale(row) {
-    if (!(row >= 0 && row < this.rows.length)) return;
-    this._removed = [await this._snapshot(row)];
-    await this._db.deleteTransaction(this.rows[row].id);
-    this.rows.splice(row, 1);
-    this.emit('structure');
-    this.emit('kpis');
-  }
-
-  /** A sale as Undo needs it back. Read before the delete takes its lines. */
-  async _snapshot(pos) {
-    const record = this.rows[pos];
-    return { record, items: await this._db.getLineItems(record.id) };
-  }
-
-  /** Put back what the last delete or clear removed (Undo in the toast). */
-  async undoRemove() {
-    const removed = this._removed;
-    this._removed = [];
-    if (!removed.length) return;
-    await this._db.restoreTransactions(removed);
-    for (const { record } of removed) {
-      // By its No., not where it was: sales may have been moved since.
-      const pos = this.rows.filter(
-        (r) => (r.seqNo - record.seqNo || r.id - record.id) < 0
-      ).length;
-      this.rows.splice(pos, 0, record);
+  /** Undo a move, whether or not its log is the one on screen. */
+  async _moveBack(logId, txnId, to) {
+    if (logId === this.currentLogId) {
+      await this._move(this.rowForTxnId(txnId), to);
+      return 'Sale moved back';
     }
-    this.emit('structure');
-    this.emit('kpis');
+    const rows = await this._db.allTransactions(logId);
+    const at = rows.findIndex((r) => r.id === txnId);
+    if (at >= 0) {
+      const numbers = rows.map((r) => r.seqNo); // already in order
+      rows.splice(to, 0, ...rows.splice(at, 1));
+      await this._db.renumberTransactions(deal(rows, numbers));
+    }
+    return `Sale moved back in “${await this._logName(logId)}”`;
+  }
+
+  /**
+   * Put removed sales back under their old Nos.
+   *
+   * A sale logged since may hold one of those numbers (a clear restarts at
+   * 1; deleting the newest frees its number) or a lower one. It and those
+   * after it move past the highest, so no two sales share a No. and the
+   * newer ones stay below. Resolves to anything worth adding to the notice.
+   */
+  async _restoreSales(logId, removed, newest) {
+    const present = await this._db.allTransactions(logId);
+    const taken = new Set(removed.map(({ record }) => record.seqNo));
+    const highest = Math.max(...taken);
+    const first = present.findIndex(
+      (r) => taken.has(r.seqNo) || (r.id > newest && r.seqNo < highest)
+    );
+    let moved = [];
+    if (first >= 0) {
+      const top = Math.max(highest, present.at(-1).seqNo);
+      moved = present.slice(first).map((r, i) => [r.id, top + i + 1]);
+    }
+    await this._db.restoreTransactions(removed, moved);
+    let where = '';
+    if (logId === this.currentLogId) {
+      this._showRestored(removed, new Map(moved));
+    } else {
+      where = ` to “${await this._logName(logId)}”`;
+    }
+    return where + (moved.length ? ' — newer sales renumbered' : '');
+  }
+
+  _showRestored(removed, renumbered) {
+    for (const record of this.rows) {
+      record.seqNo = renumbered.get(record.id) ?? record.seqNo;
+    }
+    // Into No. order, which the list is always in, rather than back where
+    // they were: sales may have been moved since.
+    this.rows = [...this.rows, ...removed.map((sale) => sale.record)].sort(
+      (a, b) => a.seqNo - b.seqNo || a.id - b.id
+    );
+    this._announce();
+  }
+
+  async _logName(logId) {
+    const log = (await this._db.allLogs()).find((l) => l.id === logId);
+    return shortName(log?.name ?? '');
   }
 
   /**
@@ -587,9 +675,9 @@ export class LedgerStore extends Emitter {
    * spreadsheet or a message.
    */
   amountsText() {
-    // String() already drops a trailing ".0" the way the Python version's
+    // join() already drops a trailing ".0" the way the Python version's
     // int-vs-float branch did, so a whole amount copies as "1600000".
-    return this.rows.map((r) => String(Number(r.total))).join('\n');
+    return this.rows.map((r) => r.total).join('\n');
   }
 }
 
@@ -604,15 +692,14 @@ export class SaleStore extends Emitter {
     settings.on('discountsOff', () => this.clearDiscounts());
     // Switching or deleting a log, Clear Log and deleting a sale can all
     // take the sale being edited off the ledger.
-    ledger.on('structure', () => {
-      this._dropOrphanedEdit();
-      this._followRenumberedEdit();
-    });
+    ledger.on('structure', () => this._followLedger());
     // Start with one blank row to type into.
     this.items = [blankRow()];
     // Kept across sales so a batch back-logged for one day is typed once.
     this.saleDate = '';
-    this._undoItems = null;
+    // The lines each recent clearEntry discarded, which Undo may yet bring
+    // back (kept here too so clearDiscounts can reach them).
+    this._cleared = [];
     // "Edit a logged sale in this panel" state; null id == composing new.
     this.editingId = null;
     this.editSeqNo = 0;
@@ -625,10 +712,6 @@ export class SaleStore extends Emitter {
 
   get editing() {
     return this.editingId !== null;
-  }
-
-  get editingTxnId() {
-    return this.editingId === null ? -1 : this.editingId;
   }
 
   /**
@@ -672,11 +755,12 @@ export class SaleStore extends Emitter {
     return item ? lineTotal(item) : 0;
   }
 
-  setQty(row, value, text = '') {
-    if (!this.items[row]) return;
-    this.items[row].qty = Number(value);
-    keepQtyText(this.items[row], text);
-    this.emit('values', { row });
+  /** Change one line, if it is there, and say that its figures moved. */
+  _edit(row, change) {
+    const item = this.items[row];
+    if (!item) return;
+    change(item);
+    this.emit('values');
   }
 
   /**
@@ -685,19 +769,22 @@ export class SaleStore extends Emitter {
    */
   setQtyText(row, text) {
     const typed = String(text).trim();
-    this.setQty(row, parseField(typed), isPlainNumber(typed) ? '' : typed);
+    this._edit(row, (item) => {
+      item.qty = parseField(typed);
+      keepQtyText(item, isPlainNumber(typed) ? '' : typed);
+    });
   }
 
-  setPrice(row, value) {
-    if (!this.items[row]) return;
-    this.items[row].price = Number(value);
-    this.emit('values', { row });
+  setPrice(row, price) {
+    this._edit(row, (item) => {
+      item.price = price;
+    });
   }
 
-  setDiscount(row, text) {
-    if (!this.items[row]) return;
-    this.items[row].discount = String(text);
-    this.emit('values', { row });
+  setDiscount(row, discount) {
+    this._edit(row, (item) => {
+      item.discount = discount;
+    });
   }
 
   /**
@@ -707,14 +794,12 @@ export class SaleStore extends Emitter {
    * ledger are untouched.
    */
   clearDiscounts() {
-    const lists = [this.items, this._composeStash?.items, this._undoItems];
-    let changed = false;
-    for (const item of lists.flatMap((list) => list || [])) {
-      if (!item.discount) continue;
-      item.discount = '';
-      changed = true;
-    }
-    if (changed) this.emit('structure');
+    const parked = this._composeStash?.items ?? [];
+    const discounted = [this.items, parked, ...this._cleared]
+      .flat()
+      .filter((item) => item.discount);
+    for (const item of discounted) item.discount = '';
+    if (discounted.length) this.emit('structure');
   }
 
   /**
@@ -759,17 +844,14 @@ export class SaleStore extends Emitter {
   }
 
   _appendBlank() {
-    const previous = this.items[this.items.length - 1];
-    const next = blankRow();
-    next.discount = previous.discount || '';
-    this.items.push(next);
-    this.emit('structure', { appended: this.items.length - 1 });
+    this.items.push(blankRow(this.items.at(-1).discount));
+    this.emit('structure');
     return true;
   }
 
   /** Remove a line item; always keep at least one (blank) row. */
   removeLine(row) {
-    if (!(row >= 0 && row < this.items.length)) return;
+    if (!this.items[row]) return;
     this.items.splice(row, 1);
     if (this.items.length === 0) this.items.push(blankRow());
     this.emit('structure');
@@ -783,27 +865,37 @@ export class SaleStore extends Emitter {
   /**
    * Discard the current line items; returns true if any had data, so the
    * caller can skip the toast for an already-empty sale. The discarded
-   * items are stashed for restoreEntry (the toast's Undo).
+   * items are stashed for Undo.
    */
   clearEntry() {
-    const hadData = this.items.some((i) => !rowBlank(i));
-    if (hadData) this._undoItems = this.items.map((i) => ({ ...i }));
+    const hadData = filled(this.items).length > 0;
+    if (hadData) {
+      const items = this.items.map((i) => ({ ...i }));
+      this._cleared = [...this._cleared, items].slice(-UndoHistory.LIMIT);
+      this._ledger.history.push('clear entry', () => this._restoreEntry(items));
+    }
     this._resetItems();
     return hadData;
   }
 
-  restoreEntry() {
-    if (!this._undoItems) return;
-    // Undo pressed after opening a logged sale: the cleared lines belong
-    // to the new sale parked behind the edit, not over the sale on screen.
-    if (this._composeStash) {
-      this._composeStash.items = this._undoItems;
-      this._undoItems = null;
-      return;
+  /**
+   * Bring back the lines a clearEntry discarded. Lines typed since then
+   * stay, after them. While a logged sale is open they all belong to the
+   * new sale parked behind the edit, not over the sale on screen.
+   */
+  _restoreEntry(items) {
+    const stash = this._composeStash;
+    const typed = filled(stash ? stash.items : this.items);
+    const lines = typed.length
+      ? [...filled(items), ...typed, blankRow()]
+      : items;
+    if (stash) {
+      stash.items = lines;
+      return 'Entry restored — it returns after this edit';
     }
-    this.items = this._undoItems;
-    this._undoItems = null;
+    this.items = lines;
     this.emit('structure');
+    return 'Entry restored';
   }
 
   /**
@@ -817,73 +909,27 @@ export class SaleStore extends Emitter {
     const snap = await this._ledger.editSnapshot(row);
     if (!snap) return;
     // Park the compose the first time in; switching targets keeps the
-    // original stash.
-    if (this.editingId === null) {
-      this._composeStash = {
-        items: this.items.map((i) => ({ ...i })),
-        date: this.saleDate,
-      };
+    // original stash. The lines themselves, not copies: a Qty the user
+    // committed stays committed.
+    if (!this.editing) {
+      this._composeStash = { items: this.items, date: this.saleDate };
     }
-    const lines = snap.items || [];
-    this.items = lines.length
-      ? lines.map((l) =>
-          keepQtyText(
-            {
-              qty: Number(l.qty),
-              price: Number(l.price),
-              discount: String(l.discount || ''),
-            },
-            l.qtyText
-          )
-        )
-      : [blankRow()];
-    this.editingId = Number(snap.id);
-    this.editSeqNo = Number(snap.seqNo);
-    this._editCreatedAt = String(snap.createdAt);
-    this._editPpnRate = Number(snap.ppnRate || 0);
-    this.saleDate = formatDateDisplay(snap.saleDate || '');
+    this.items = snap.items.length ? snap.items : [blankRow()];
+    this.editingId = snap.id;
+    this.editSeqNo = snap.seqNo;
+    this._editCreatedAt = snap.createdAt;
+    this._editPpnRate = snap.ppnRate;
+    this.saleDate = formatDateDisplay(snap.saleDate);
     this.emit('editing');
     this.emit('saleDate');
     this.emit('structure');
   }
 
-  /** Leave edit mode without saving; restore the parked new sale. */
+  /** Leave edit mode, if in it, and bring back the parked new sale. */
   cancelEdit() {
-    if (this.editingId === null) return;
-    this._exitEdit(true);
-  }
-
-  _followRenumberedEdit() {
-    if (this.editingId === null) return;
-    const row = this._ledger.rowForTxnId(this.editingId);
-    if (row < 0) return;
-    // Moving sales renumbers them: keep the edited one's No. current, so
-    // the panel names it right and saving doesn't put the old one back.
-    const { seqNo } = this._ledger.rows[row];
-    if (Number(seqNo) === this.editSeqNo) return;
-    this.editSeqNo = Number(seqNo);
-    this.emit('editing');
-  }
-
-  /**
-   * Leave edit mode if the sale being edited is no longer listed. Left in
-   * place, Save had nowhere to write and threw the edit away without a word.
-   */
-  _dropOrphanedEdit() {
-    if (this.editingId === null) return;
-    if (this._ledger.rowForTxnId(this.editingId) >= 0) return;
-    const seq = this.editSeqNo;
-    this._exitEdit(true);
-    this.emit('editCancelled', seq);
-  }
-
-  _exitEdit(restore) {
-    if (restore && this._composeStash) {
-      this.items = this._composeStash.items;
-      this.saleDate = this._composeStash.date;
-    } else {
-      this.items = [blankRow()];
-    }
+    if (!this.editing) return;
+    this.items = this._composeStash.items;
+    this.saleDate = this._composeStash.date;
     this._composeStash = null;
     this.editingId = null;
     this.editSeqNo = 0;
@@ -892,6 +938,25 @@ export class SaleStore extends Emitter {
     this.emit('editing');
     this.emit('saleDate');
     this.emit('structure');
+  }
+
+  /**
+   * The ledger changed under an open edit. Moving sales renumbers them, so
+   * keep the edited one's No. current: the panel names it right and saving
+   * doesn't put the old one back. And if the sale is no longer listed,
+   * leave edit mode: Save would have nowhere to write.
+   */
+  _followLedger() {
+    if (!this.editing) return;
+    const record = this._ledger.rows[this._ledger.rowForTxnId(this.editingId)];
+    if (!record) {
+      const seqNo = this.editSeqNo;
+      this.cancelEdit();
+      this.emit('editCancelled', seqNo);
+    } else if (record.seqNo !== this.editSeqNo) {
+      this.editSeqNo = record.seqNo;
+      this.emit('editing');
+    }
   }
 
   /**
@@ -924,49 +989,34 @@ export class SaleStore extends Emitter {
       return;
     }
     const total = this.grandTotal;
-    // Persist the breakdown too (skipping blank rows) so the logged sale
-    // can later be reopened and edited line by line.
-    const items = this.items
-      .filter((i) => !rowBlank(i))
-      .map((i) =>
-        keepQtyText(
-          { qty: i.qty, price: i.price, discount: i.discount || '' },
-          i.qtyText
-        )
-      );
+    // Nothing to log or to save; an edit stays open.
+    if (total === 0) return;
+    // The lines as they stand now, blank rows skipped: the write is
+    // asynchronous, and typing during it must not change what is saved.
+    const items = filled(this.items).map((item) => ({ ...item }));
 
-    if (this.editingId !== null) {
-      if (total === 0) return; // nothing to save; stay in edit mode
-      const row = this._ledger.rowForTxnId(this.editingId);
-      if (row < 0) {
-        // The transaction vanished (deleted elsewhere): leave edit mode
-        // rather than write to a stale row.
-        this._exitEdit(true);
-        return;
-      }
-      const seq = this.editSeqNo;
-      await this._ledger.updateSaleLines(
-        row,
-        seq,
-        this._editCreatedAt,
-        this.saleDate,
-        items
-      );
-      this._exitEdit(true);
-      this.emit('editSaved', seq);
+    if (!this.editing) {
+      await this._ledger.logSale(total, items, saleDate, this.ppnRate);
+      this._resetItems();
+      this.emit('completed');
       return;
     }
-
-    if (total === 0) return;
-    await this._ledger.logSale(total, items, saleDate, this.ppnRate);
-    this._resetItems();
-    this.emit('completed');
+    const seqNo = this.editSeqNo;
+    await this._ledger.updateSaleLines(
+      this._ledger.rowForTxnId(this.editingId),
+      seqNo,
+      this._editCreatedAt,
+      this.saleDate,
+      items
+    );
+    this.cancelEdit(); // it is written, so this only closes the edit
+    this.emit('editSaved', seqNo);
   }
 }
 
 /** A pristine, untouched line item. */
-function blankRow() {
-  return { qty: DEFAULT_QTY, price: 0, discount: '' };
+function blankRow(discount = '') {
+  return { qty: DEFAULT_QTY, price: 0, discount };
 }
 
 /**
@@ -981,4 +1031,9 @@ function blankRow() {
  */
 function rowBlank(item) {
   return Number(item.price) === 0;
+}
+
+/** The real lines among `items`. */
+function filled(items) {
+  return items.filter((item) => !rowBlank(item));
 }
