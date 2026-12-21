@@ -153,6 +153,13 @@ stays as typed (`.05x.07x4` counts as 0.014) and is saved with the sale;
 in Price it becomes its answer when you leave the field. In a discount
 chain `+` starts the next link, and each link may be a sum of its own. The number pad has `+ − × ÷`.
 
+## Reordering sales
+
+Drag a sale by its No. column to move it. The log keeps the same numbers,
+dealt out again in the new order, and Copy and Print follow it. The toast
+offers Undo. On a phone that column takes the touch itself, so scroll the
+list from anywhere else on a row.
+
 ## Keyboard
 
 `Ctrl+Enter` completes the sale from anywhere, arrows move around the

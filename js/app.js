@@ -171,6 +171,9 @@ async function main() {
     // A restore replaces every store's contents, so re-hydrate from disk
     // rather than trying to patch the in-memory state.
     onRestored: async () => {
+      // A restored sale can carry the id of the one being edited, and
+      // saving would then overwrite that other sale.
+      sale.cancelEdit();
       await settings.reload();
       await logs.reload();
     },

@@ -106,6 +106,8 @@ export class LedgerPane {
 
   renderRows(detail = {}) {
     const { ledger, refs } = this;
+    // These rows are about to be replaced, and any drag of one with them.
+    this.cancelDrag?.();
     const frag = document.createDocumentFragment();
     ledger.rows.forEach((row, index) => frag.append(this.buildRow(row, index)));
     refs.logRows.replaceChildren(frag);
@@ -116,7 +118,6 @@ export class LedgerPane {
     const grew = ledger.rows.length > this.prevCount;
     this.prevCount = ledger.rows.length;
     if (detail.reset || grew) this.scrollToEnd(!detail.reset);
-    this.renderKpis();
   }
 
   buildRow(record, index) {
@@ -150,13 +151,22 @@ export class LedgerPane {
     if (beingEdited) classes.push('log-row--editing');
 
     return el('div', { class: classes.join(' '), 'data-row': index }, [
-      el('div', { class: 'log-row__meta' }, [
+      el(
+        'div',
+        {
+          // The handle for dragging the sale to another place.
+          class: 'log-row__meta log-row__drag',
+          title: 'Drag to move',
+          onpointerdown: (event) => this.startDrag(event, index),
+        },
+        [
         el('span', { class: 'log-row__seq', text: `No. ${record.seqNo}` }),
         el('span', {
           class: 'log-row__items',
           text: plural(record.itemCount, 'item'),
         }),
-      ]),
+        ]
+      ),
       el('span', {
         class: 'log-row__total',
         text: this.settings.money(record.total),
@@ -173,6 +183,96 @@ export class LedgerPane {
       ]),
       actions,
     ]);
+  }
+
+  /**
+   * Drag a sale by its No.: the row follows the pointer, the others make
+   * room, and letting go moves it there.
+   */
+  startDrag(event, index) {
+    if (event.button !== 0 || this.ledger.count < 2) return;
+    const handle = event.currentTarget;
+    const scroll = this.refs.logScroll;
+    const rows = [...this.refs.logRows.children];
+    const row = rows[index];
+    const height = row.offsetHeight;
+    // In scrolled-content terms, so scrolling mid-drag counts as travel.
+    const startY = event.clientY + scroll.scrollTop;
+    let pointerY = event.clientY;
+    let to = index;
+    let dragging = false;
+    let frame = 0;
+
+    const follow = () => {
+      const travel = pointerY + scroll.scrollTop - startY;
+      if (!dragging && Math.abs(travel) < 5) return; // still just a tap
+      dragging = true;
+      this.refs.logRows.classList.add('log-list--sorting');
+      row.classList.add('log-row--dragged');
+      const shift = Math.max(
+        -index * height,
+        Math.min((rows.length - 1 - index) * height, travel)
+      );
+      to = index + Math.round(shift / height);
+      rows.forEach((other, i) => {
+        let y = 0;
+        if (i === index) y = shift;
+        else if (i > index && i <= to) y = -height;
+        else if (i < index && i >= to) y = height;
+        other.style.transform = y ? `translateY(${y}px)` : '';
+      });
+    };
+
+    // Holding near the top or bottom edge scrolls a long log.
+    const edgeScroll = () => {
+      const box = scroll.getBoundingClientRect();
+      const step =
+        pointerY < box.top + 36 ? -6 : pointerY > box.bottom - 36 ? 6 : 0;
+      if (step && dragging) {
+        scroll.scrollTop += step;
+        follow();
+      }
+      frame = requestAnimationFrame(edgeScroll);
+    };
+
+    const end = (drop) => {
+      this.cancelDrag = null;
+      cancelAnimationFrame(frame);
+      handle.onpointermove = null;
+      handle.onpointerup = null;
+      handle.onpointercancel = null;
+      if (drop && dragging && to !== index) {
+        this.moveSale(index, to); // redraws the list
+        return;
+      }
+      this.refs.logRows.classList.remove('log-list--sorting');
+      row.classList.remove('log-row--dragged');
+      for (const other of rows) other.style.transform = '';
+    };
+
+    this.cancelDrag?.();
+    this.cancelDrag = () => end(false);
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    handle.onpointermove = (e) => {
+      pointerY = e.clientY;
+      follow();
+    };
+    handle.onpointerup = () => end(true);
+    handle.onpointercancel = () => end(false);
+    frame = requestAnimationFrame(edgeScroll);
+  }
+
+  /** A drag renumbers at once, so say what happened and offer the way back. */
+  async moveSale(from, to) {
+    const { ledger } = this;
+    const { id } = ledger.rows[from];
+    this.refs.logRows.classList.remove('log-list--sorting');
+    const moved = ledger.moveSale(from, to);
+    this.onToast(`Sale moved to No. ${ledger.rows[to].seqNo}`, () =>
+      ledger.moveSale(ledger.rowForTxnId(id), from)
+    );
+    await moved;
   }
 
   /** Open a sale for editing and go to the panel it opens in. */

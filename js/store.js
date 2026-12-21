@@ -33,6 +33,7 @@ import {
   todayIso,
   keepQtyText,
   parseField,
+  isPlainNumber,
 } from './core.js';
 
 /** Minimal synchronous event emitter. */
@@ -351,10 +352,7 @@ export class LogsStore extends Emitter {
     this._removed = null;
     if (!removed) return;
     const { log, sales, wasCurrent } = removed;
-    await this._db.restoreLog(log);
-    for (const { record, items } of sales) {
-      await this._db.restoreTransaction(record, items);
-    }
+    await this._db.restoreLog(log, sales);
     // Back to its old place: the picker is in creation (id) order.
     this.logs.push(log);
     this.logs.sort((a, b) => a.id - b.id);
@@ -513,13 +511,11 @@ export class LedgerStore extends Emitter {
     const record = this.rows[row];
     const total = saleTotal(clean, record.ppnRate || 0);
     if (total === 0) return;
-    await this._db.replaceLineItems(record.id, clean);
-    await this._db.updateTransaction(record.id, {
-      total,
-      seqNo,
-      createdAt,
-      saleDate,
-    });
+    await this._db.updateSale(
+      record.id,
+      { total, seqNo, createdAt, saleDate },
+      clean
+    );
     Object.assign(record, {
       seqNo: Number(seqNo),
       total,
@@ -529,6 +525,27 @@ export class LedgerStore extends Emitter {
     });
     this.emit('structure');
     this.emit('kpis');
+  }
+
+  /**
+   * Move a sale to another place in the list. The log keeps the same set
+   * of numbers, dealt out again in the new order, so a gap left by a
+   * delete stays a gap. Copy and Print follow the list.
+   */
+  async moveSale(row, to) {
+    const inRange = (i) => i >= 0 && i < this.rows.length;
+    if (row === to || !inRange(row) || !inRange(to)) return;
+    const numbers = this.rows.map((r) => r.seqNo).sort((a, b) => a - b);
+    this.rows.splice(to, 0, ...this.rows.splice(row, 1));
+    const changed = [];
+    this.rows.forEach((record, i) => {
+      if (record.seqNo === numbers[i]) return;
+      record.seqNo = numbers[i];
+      changed.push([record.id, record.seqNo]);
+    });
+    // The list first: it was just dropped there, so it mustn't blink back.
+    this.emit('structure');
+    await this._db.renumberTransactions(changed);
   }
 
   /** Delete one logged sale, stashing it for the Undo toast. */
@@ -544,7 +561,7 @@ export class LedgerStore extends Emitter {
   /** A sale as Undo needs it back. Read before the delete takes its lines. */
   async _snapshot(pos) {
     const record = this.rows[pos];
-    return { pos, record, items: await this._db.getLineItems(record.id) };
+    return { record, items: await this._db.getLineItems(record.id) };
   }
 
   /** Put back what the last delete or clear removed (Undo in the toast). */
@@ -552,10 +569,13 @@ export class LedgerStore extends Emitter {
     const removed = this._removed;
     this._removed = [];
     if (!removed.length) return;
-    // Ascending positions, so each lands where it was.
-    for (const { pos, record, items } of removed) {
-      await this._db.restoreTransaction(record, items);
-      this.rows.splice(Math.min(pos, this.rows.length), 0, record);
+    await this._db.restoreTransactions(removed);
+    for (const { record } of removed) {
+      // By its No., not where it was: sales may have been moved since.
+      const pos = this.rows.filter(
+        (r) => (r.seqNo - record.seqNo || r.id - record.id) < 0
+      ).length;
+      this.rows.splice(pos, 0, record);
     }
     this.emit('structure');
     this.emit('kpis');
@@ -581,13 +601,13 @@ export class SaleStore extends Emitter {
     super();
     this._ledger = ledger;
     this._settings = settings; // read for the live PPN rate
-    // Toggling PPN changes what the sale is worth, so the totals have to
-    // be redrawn when it does.
-    settings.on('changed', () => this.emit('values', {}));
     settings.on('discountsOff', () => this.clearDiscounts());
     // Switching or deleting a log, Clear Log and deleting a sale can all
     // take the sale being edited off the ledger.
-    ledger.on('structure', () => this._dropOrphanedEdit());
+    ledger.on('structure', () => {
+      this._dropOrphanedEdit();
+      this._followRenumberedEdit();
+    });
     // Start with one blank row to type into.
     this.items = [blankRow()];
     // Kept across sales so a batch back-logged for one day is typed once.
@@ -665,8 +685,7 @@ export class SaleStore extends Emitter {
    */
   setQtyText(row, text) {
     const typed = String(text).trim();
-    const plain = /^-?[0-9]*[.,]?[0-9]*$/.test(typed);
-    this.setQty(row, parseField(typed), plain ? '' : typed);
+    this.setQty(row, parseField(typed), isPlainNumber(typed) ? '' : typed);
   }
 
   setPrice(row, value) {
@@ -775,6 +794,13 @@ export class SaleStore extends Emitter {
 
   restoreEntry() {
     if (!this._undoItems) return;
+    // Undo pressed after opening a logged sale: the cleared lines belong
+    // to the new sale parked behind the edit, not over the sale on screen.
+    if (this._composeStash) {
+      this._composeStash.items = this._undoItems;
+      this._undoItems = null;
+      return;
+    }
     this.items = this._undoItems;
     this._undoItems = null;
     this.emit('structure');
@@ -827,6 +853,18 @@ export class SaleStore extends Emitter {
     this._exitEdit(true);
   }
 
+  _followRenumberedEdit() {
+    if (this.editingId === null) return;
+    const row = this._ledger.rowForTxnId(this.editingId);
+    if (row < 0) return;
+    // Moving sales renumbers them: keep the edited one's No. current, so
+    // the panel names it right and saving doesn't put the old one back.
+    const { seqNo } = this._ledger.rows[row];
+    if (Number(seqNo) === this.editSeqNo) return;
+    this.editSeqNo = Number(seqNo);
+    this.emit('editing');
+  }
+
   /**
    * Leave edit mode if the sale being edited is no longer listed. Left in
    * place, Save had nowhere to write and threw the edit away without a word.
@@ -867,8 +905,19 @@ export class SaleStore extends Emitter {
    * Editing: same validation, then overwrite that transaction's lines,
    * total and date (its No. and creation time are preserved), leave edit
    * mode restoring the parked sale, and signal.
+   *
+   * One save at a time: writing is asynchronous, so a second press before
+   * it lands would log the sale again, or on saving an edit, throw away
+   * the sale parked behind it.
    */
-  async completeSale() {
+  completeSale() {
+    this._saving ||= this._save().finally(() => {
+      this._saving = null;
+    });
+    return this._saving;
+  }
+
+  async _save() {
     const saleDate = parseUserDate(this.saleDate);
     if (saleDate === null) {
       this.emit('invalidDate');

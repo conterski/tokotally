@@ -31,14 +31,9 @@ export function tweenNumber(render) {
   let startedAt = 0;
   let frame = 0;
   let backstop = 0;
-  // The element still shows whatever the HTML shipped with until the
-  // first paint, so the opening value has to be drawn even when it
-  // happens to equal the initial target of 0.
-  let painted = false;
 
   function paint(value) {
     current = value;
-    painted = true;
     render(value);
   }
 
@@ -65,9 +60,10 @@ export function tweenNumber(render) {
       const next = Number(value) || 0;
 
       if (next === target) {
-        // Already heading here (or sitting here) — don't restart the
-        // easing, but do make sure it has been drawn at least once.
-        if (!frame && !painted) paint(next);
+        // Already heading here: don't restart the easing. Sitting here:
+        // draw it again, since what `render` makes of it may have changed
+        // (decimals, the currency symbol).
+        if (!frame) paint(next);
         return;
       }
 

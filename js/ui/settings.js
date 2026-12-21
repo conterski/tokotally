@@ -69,7 +69,12 @@ export class SettingsDrawer {
     refs.importBtn.addEventListener('click', () => refs.importFile.click());
     refs.importFile.addEventListener('change', () => this.importBackup());
 
-    settings.on('changed', () => this.render());
+    // Only a change redraws the app: at start-up the panes have just drawn
+    // themselves, and opening the drawer changes nothing.
+    settings.on('changed', () => {
+      this.render();
+      this.onChanged();
+    });
     this.render();
   }
 
@@ -80,10 +85,6 @@ export class SettingsDrawer {
 
   close() {
     this.refs.settingsDialog.close();
-  }
-
-  get isOpen() {
-    return this.refs.settingsDialog.open;
   }
 
   /** Reflect current values onto the controls (selected state included). */
@@ -108,7 +109,6 @@ export class SettingsDrawer {
     for (const dot of refs.swatches.children) {
       dot.classList.toggle('swatch--on', dot.dataset.color === settings.accent);
     }
-    this.onChanged();
   }
 
   async exportBackup() {

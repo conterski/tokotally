@@ -263,3 +263,11 @@ export function keepQtyText(line, text) {
 export function parseField(s) {
   return evaluate(s) ?? 0;
 }
+
+/**
+ * True for text that needs no working out, and so stays exactly as typed:
+ * anything but a sum. Mirrors is_plain_number() in backend/expression.py.
+ */
+export function isPlainNumber(text) {
+  return /^\s*-?[0-9]*[.,]?[0-9]*\s*$/.test(text);
+}

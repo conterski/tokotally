@@ -6,10 +6,10 @@
  * exposes, so the view-model logic above it reads identically.
  *
  * Object stores mirror the SQLite tables one-for-one (logs, transactions,
- * lineItems, settings). Where SQLite did the work in a query — the
- * per-log running total, today's takings, the next seq_no, cascade
- * deletes — we do it over an index cursor instead; a shop's ledger is
- * small enough that reading a log's rows is cheap.
+ * lineItems, settings). Where SQLite did the work in a query — item
+ * counts, the next seq_no, cascade deletes — we do it over an index
+ * instead; a shop's ledger is small enough that reading a log's rows is
+ * cheap, and the stores add up its totals from those.
  */
 
 import { keepQtyText } from './core.js';
@@ -139,13 +139,17 @@ export class Database {
   }
 
   /**
-   * Put back a log that deleteLog removed (Undo), under its original key,
-   * which the key generator never hands out again. Its sales follow
-   * through restoreTransaction.
+   * Put back a log that deleteLog removed, with its sales (Undo), all or
+   * none. The original keys are reused, which the key generator never
+   * hands out again.
    */
-  async restoreLog({ id, name }) {
-    const tx = this._tx(STORES.logs, 'readwrite');
+  async restoreLog({ id, name }, sales) {
+    const tx = this._tx(
+      [STORES.logs, STORES.transactions, STORES.lineItems],
+      'readwrite'
+    );
     tx.objectStore(STORES.logs).add({ id, name: String(name) });
+    for (const sale of sales) this._addSale(tx, sale);
     await done(tx);
   }
 
@@ -164,19 +168,17 @@ export class Database {
       .objectStore(STORES.transactions)
       .index('logId');
     const rows = await req(idx.getAll(IDBKeyRange.only(logId)));
-    return rows.sort((a, b) => a.id - b.id);
+    return rows.sort((a, b) => a.seqNo - b.seqNo || a.id - b.id);
   }
 
   /**
-   * One log's transactions, oldest first, each carrying its line-item
+   * One log's transactions in No. order, each carrying its line-item
    * count — the shape the ledger list binds to.
    */
   async allTransactions(logId) {
     const rows = await this._rawTransactions(logId);
-    // Count line items for the whole log in one pass rather than a query
-    // per row (the N+1 the SQL version avoided with a subquery).
-    const counts = await this._lineItemCounts();
-    return rows.map((r) => ({
+    const counts = await this._lineItemCounts(rows.map((r) => r.id));
+    return rows.map((r, i) => ({
       id: r.id,
       logId: r.logId,
       seqNo: r.seqNo,
@@ -185,30 +187,22 @@ export class Database {
       saleDate: String(r.saleDate || ''),
       // Sales written before PPN existed have no rate: they were untaxed.
       ppnRate: Number(r.ppnRate) || 0,
-      itemCount: counts.get(r.id) || 0,
+      itemCount: counts[i],
     }));
   }
 
-  async _lineItemCounts() {
-    const store = this._tx(STORES.lineItems).objectStore(STORES.lineItems);
-    const all = await req(store.getAll());
-    const counts = new Map();
-    for (const li of all) {
-      counts.set(li.transactionId, (counts.get(li.transactionId) || 0) + 1);
-    }
-    return counts;
-  }
-
-  /** Sum of one log's totals — the pinned footer value. */
-  async runningTotal(logId) {
-    const rows = await this._rawTransactions(logId);
-    return rows.reduce((s, r) => s + Number(r.total), 0);
-  }
-
-  /** How many transactions are logged in one log. */
-  async count(logId) {
-    const ids = await this._txnIdsForLog(logId);
-    return ids.length;
+  /**
+   * How many lines each of these sales has. Counted on the index, so no
+   * line is read, and none of another log's: the cost doesn't grow with
+   * the history. All the requests share one transaction.
+   */
+  _lineItemCounts(txnIds) {
+    const index = this._tx(STORES.lineItems)
+      .objectStore(STORES.lineItems)
+      .index('transactionId');
+    return Promise.all(
+      txnIds.map((id) => req(index.count(IDBKeyRange.only(id))))
+    );
   }
 
   /** The next human-visible sequence number (1, 2, 3 ...) for a log. */
@@ -252,13 +246,21 @@ export class Database {
   }
 
   /**
-   * Re-insert a just-deleted sale verbatim (the Undo path).
-   *
-   * Reuses the original key, which is safe because IndexedDB's key
-   * generator only ever moves forward — no newer row can have claimed it.
+   * Re-insert just-deleted sales verbatim (the Undo path), all or none.
+   * `sales` is a list of {record, items}.
    */
-  async restoreTransaction(record, items) {
+  async restoreTransactions(sales) {
     const tx = this._tx([STORES.transactions, STORES.lineItems], 'readwrite');
+    for (const sale of sales) this._addSale(tx, sale);
+    await done(tx);
+  }
+
+  /**
+   * Add one removed sale back inside an open transaction. Reuses the
+   * original key, which is safe because IndexedDB's key generator only
+   * ever moves forward — no newer row can have claimed it.
+   */
+  _addSale(tx, { record, items }) {
     tx.objectStore(STORES.transactions).add({
       id: record.id,
       logId: record.logId,
@@ -269,7 +271,6 @@ export class Database {
       ppnRate: Number(record.ppnRate) || 0,
     });
     this._putLineItems(tx, record.id, items);
-    await done(tx);
   }
 
   _putLineItems(tx, txnId, items) {
@@ -305,33 +306,41 @@ export class Database {
       );
   }
 
-  /** Swap a transaction's line items for a new set. */
-  async replaceLineItems(txnId, items) {
-    const keys = await req(
-      this._tx(STORES.lineItems)
-        .objectStore(STORES.lineItems)
-        .index('transactionId')
-        .getAllKeys(IDBKeyRange.only(txnId))
-    );
-    const tx = this._tx(STORES.lineItems, 'readwrite');
-    const store = tx.objectStore(STORES.lineItems);
-    for (const k of keys) store.delete(k);
-    this._putLineItems(tx, txnId, items);
+  /**
+   * Save an edited sale: its new lines and its figures, all or none, so an
+   * interrupted save can't leave a total that disagrees with its lines.
+   */
+  async updateSale(txnId, { total, seqNo, createdAt, saleDate }, items) {
+    const tx = this._tx([STORES.transactions, STORES.lineItems], 'readwrite');
+    const sales = tx.objectStore(STORES.transactions);
+    const lines = tx.objectStore(STORES.lineItems);
+    const rec = await req(sales.get(txnId));
+    if (rec) {
+      // The old keys are read first: a cursor would go on to meet, and
+      // delete, the new lines.
+      const old = await req(
+        lines.index('transactionId').getAllKeys(IDBKeyRange.only(txnId))
+      );
+      for (const key of old) lines.delete(key);
+      this._putLineItems(tx, txnId, items);
+      sales.put({
+        ...rec,
+        total: Number(total),
+        seqNo: Number(seqNo),
+        createdAt: String(createdAt),
+        saleDate: String(saleDate),
+      });
+    }
     await done(tx);
   }
 
-  /** Edit any subset of a transaction's fields by key. */
-  async updateTransaction(txnId, fields) {
+  /** Give each [txnId, seqNo] pair its new number, all or none. */
+  async renumberTransactions(numbers) {
     const tx = this._tx(STORES.transactions, 'readwrite');
     const store = tx.objectStore(STORES.transactions);
-    const rec = await req(store.get(txnId));
-    if (rec) {
-      if (fields.total !== undefined) rec.total = Number(fields.total);
-      if (fields.seqNo !== undefined) rec.seqNo = Number(fields.seqNo);
-      if (fields.createdAt !== undefined) rec.createdAt = String(fields.createdAt);
-      if (fields.saleDate !== undefined) rec.saleDate = String(fields.saleDate);
-      if (fields.ppnRate !== undefined) rec.ppnRate = Number(fields.ppnRate) || 0;
-      store.put(rec);
+    for (const [id, seqNo] of numbers) {
+      const rec = await req(store.get(id));
+      if (rec) store.put({ ...rec, seqNo });
     }
     await done(tx);
   }

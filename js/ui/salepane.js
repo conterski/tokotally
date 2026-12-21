@@ -8,7 +8,12 @@
  * the remove control is always visible, because there is no hover.
  */
 
-import { PRICE_MULTIPLIER, evaluate, parseField } from '../core.js';
+import {
+  PRICE_MULTIPLIER,
+  evaluate,
+  isPlainNumber,
+  parseField,
+} from '../core.js';
 import { el, icon } from './common.js';
 import { tweenNumber } from './tween.js';
 
@@ -29,9 +34,6 @@ const RE = {
   // number carrying two decimal separators.
   sum: /^[0-9]*([.,][0-9]*)?([+\-*/xX×÷\s][0-9]*([.,][0-9]*)?)*$/,
 };
-
-// Text that needs no working out, and so stays exactly as typed.
-const PLAIN_NUMBER = /^\s*-?[0-9]*[.,]?[0-9]*\s*$/;
 
 const dateFmt = new Intl.DateTimeFormat('en-GB', {
   weekday: 'long',
@@ -470,10 +472,9 @@ export class SalePane {
 
   handleEnter(e, ctx) {
     e.preventDefault();
-    if (e.ctrlKey || e.metaKey) {
-      this.sale.completeSale(); // handled globally too; harmless twice
-      return;
-    }
+    // Ctrl+Enter is the window's shortcut (see app.js), which hears this
+    // same keystroke. Completing here too would log the sale twice.
+    if (e.ctrlKey || e.metaKey) return;
     // Backward through the same chain Enter walks forward, which differs
     // per flow: column entry retreats up its own column.
     if (e.shiftKey) this.enterBackward(ctx);
@@ -735,7 +736,6 @@ function prefersReducedMotion() {
   return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 }
 
-/** Set an input's text and keep its rollback snapshot in step. */
 /** Shrink a one-line figure until it fits its box; full size when it can. */
 function fitText(node) {
   node.style.fontSize = '';
@@ -749,6 +749,7 @@ function fitText(node) {
   }
 }
 
+/** Set an input's text and keep its rollback snapshot in step. */
 function setValue(input, text) {
   input.value = text;
   input.dataset.prev = text;
@@ -756,7 +757,7 @@ function setValue(input, text) {
 
 /** Swap a finished sum for its answer, as a calculator does. */
 function collapse(field) {
-  if (PLAIN_NUMBER.test(field.value)) return;
+  if (isPlainNumber(field.value)) return;
   const n = evaluate(field.value);
   if (n !== null) setValue(field, String(n));
 }

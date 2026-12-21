@@ -436,10 +436,6 @@ button {
   padding: 0 var(--space-sm);
 }
 
-.btn--ghost {
-  border-color: transparent;
-}
-
 .btn__hint {
   color: var(--text-muted);
   font-size: var(--font-sm);
@@ -658,16 +654,6 @@ button {
 
 .item-row:hover {
   background: var(--hover);
-}
-
-.item-row--enter {
-  animation: fade-in var(--anim-fast) ease-out;
-}
-
-@keyframes fade-in {
-  from {
-    opacity: 0;
-  }
 }
 
 .item-row__num {
@@ -954,15 +940,38 @@ button {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
-.log-row--enter {
-  animation: fade-in var(--anim-med) ease-out;
-}
-
 .log-row__meta,
 .log-row__when {
   display: grid;
   gap: 1px;
   min-width: 0;
+}
+
+/* The No. column is the handle for dragging a sale to another place. It
+   takes the touch itself, so a swipe there drags rather than scrolls. */
+.log-row__drag {
+  align-self: stretch;
+  align-content: center;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.log-list--sorting .log-row {
+  transition: transform var(--anim-fast);
+}
+
+.log-list--sorting .log-row--dragged {
+  z-index: 1;
+  background: var(--surface-alt);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.35);
+  transition: none;
+}
+
+.log-list--sorting .log-row__drag {
+  cursor: grabbing;
 }
 
 .log-row__seq {
