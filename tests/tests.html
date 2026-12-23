@@ -561,6 +561,31 @@
       await db.setSetting('discount_enabled', '0');
       await settings.reload();
       check(g, 'discounts restored as off are stripped', sale.items[0].discount, '');
+
+      g = group('the PPN button on a sale being edited');
+      sale.cancelEdit();
+      settings.setPpnEnabled(false);
+      sale.setPrice(0, 100);
+      await sale.completeSale();
+      const lastRow = () => ledger.rows.at(-1);
+      const lastSale = async () =>
+        (await db.allTransactions(logs.currentLogId)).at(-1);
+      await sale.beginEdit(ledger.rows.length - 1);
+      sale.togglePpn();
+      check(g, 'taxes the sale on screen', sale.ppnRate, PPN_RATE);
+      check(g, 'and its total', Math.round(sale.grandTotal), 111000);
+      check(g, 'leaving the setting alone', settings.ppnEnabled, false);
+      await sale.completeSale();
+      check(g, 'the edit saves the tax', Math.round(lastRow().total), 111000);
+      check(g, 'and its rate', lastRow().ppnRate, PPN_RATE);
+      check(g, 'which is what storage holds', (await lastSale()).ppnRate, PPN_RATE);
+      await sale.beginEdit(ledger.rows.length - 1);
+      sale.togglePpn();
+      await sale.completeSale();
+      check(g, 'pressed again it untaxes', lastRow().total, 100000);
+      check(g, 'in storage too', (await lastSale()).ppnRate, 0);
+      sale.togglePpn();
+      check(g, 'on a new sale it flips the setting', settings.ppnEnabled, true);
       db._db.close();
       await wipe();
 

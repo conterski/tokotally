@@ -252,7 +252,9 @@ itself ever changes, old sales keep the 11% they were charged; only
 
 While you are editing a logged sale the breakdown follows *that sale's*
 rate, not the setting: a taxed sale still shows its PPN with the toggle
-off, and an untaxed one shows none with it on.
+off, and an untaxed one shows none with it on. The **PPN** button in the top
+strip then acts on that sale alone, taxing or untaxing it when you save
+the edit; the setting is left as it was.
 
 ## Storage
 

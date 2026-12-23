@@ -97,9 +97,7 @@ export class SalePane {
     refs.discBtn.addEventListener('click', () =>
       this.settings.setDiscountEnabled(!this.settings.discountEnabled)
     );
-    refs.ppnBtn.addEventListener('click', () =>
-      this.settings.setPpnEnabled(!this.settings.ppnEnabled)
-    );
+    refs.ppnBtn.addEventListener('click', () => sale.togglePpn());
     refs.qtyLockBtn.addEventListener('click', () => {
       this.settings.setQtyLocked(!this.settings.qtyLocked);
       // Redrawn now rather than when the write lands: the focus that
@@ -189,20 +187,20 @@ export class SalePane {
 
   /**
    * Discount and PPN on the strip, beside settings: they change from one
-   * sale to the next, so they are not buried in the dialog. PPN is
-   * disabled while editing, where the sale keeps the rate it was logged
-   * with whatever this says. Discount never is: turning it off strips
-   * the discounts on screen (see SaleStore.clearDiscounts), and an edit
-   * only reaches the ledger when saved.
+   * sale to the next, so they are not buried in the dialog. PPN shows the
+   * rate of the sale on screen: while a logged sale is open, pressing it
+   * changes that sale's own. Turning Discount off strips the discounts on
+   * screen (see SaleStore.clearDiscounts); an edit only reaches the ledger
+   * when saved.
    */
   renderStripToggles() {
     const { refs, settings } = this;
     refs.discBtn.classList.toggle('btn--accent', settings.discountEnabled);
     refs.discBtn.setAttribute('aria-pressed', String(settings.discountEnabled));
     refs.ppnBtn.textContent = settings.ppnLabel;
-    refs.ppnBtn.classList.toggle('btn--accent', settings.ppnEnabled);
-    refs.ppnBtn.setAttribute('aria-pressed', String(settings.ppnEnabled));
-    refs.ppnBtn.disabled = this.sale.editing;
+    const taxed = this.sale.ppnRate > 0;
+    refs.ppnBtn.classList.toggle('btn--accent', taxed);
+    refs.ppnBtn.setAttribute('aria-pressed', String(taxed));
     // The Qty column title. Never disabled: locking changes no total.
     refs.qtyLockBtn.setAttribute('aria-pressed', String(settings.qtyLocked));
   }

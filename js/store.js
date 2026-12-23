@@ -564,17 +564,18 @@ export class LedgerStore extends Emitter {
    * a refund — is fine), as
    * is an unparseable date.
    *
-   * The PPN comes from the rate stored *with this sale*, not from the
-   * current setting: a sale keeps the tax it was charged, so turning PPN
-   * off later cannot quietly take 11% off an old total.
+   * The PPN comes from `ppnRate`, the rate the sale panel shows for this
+   * sale, never from the current setting: a sale keeps the tax it was
+   * charged, so turning PPN off later cannot quietly take 11% off an old
+   * total. Only editing the sale itself changes its rate.
    */
-  async updateSaleLines(row, seqNo, createdAt, saleDateText, items) {
+  async updateSaleLines(row, seqNo, createdAt, saleDateText, items, ppnRate) {
     const record = this.rows[row];
     const saleDate = parseUserDate(saleDateText);
     if (!record || saleDate === null) return;
-    const total = saleTotal(items, record.ppnRate);
+    const total = saleTotal(items, ppnRate);
     if (total === 0) return;
-    const changes = { total, seqNo, createdAt, saleDate };
+    const changes = { total, seqNo, createdAt, saleDate, ppnRate };
     await this._db.updateSale(record.id, changes, items);
     Object.assign(record, changes, { itemCount: items.length });
     this._announce();
@@ -717,12 +718,28 @@ export class SaleStore extends Emitter {
   /**
    * The PPN rate this sale is charged at.
    *
-   * While editing a logged sale it is that sale's own stored rate, so an
-   * old sale keeps its tax (and an old untaxed sale stays untaxed)
-   * whatever the toggle says now. While composing it is the setting.
+   * While editing a logged sale it is that sale's own rate, so an old sale
+   * keeps its tax (and an old untaxed sale stays untaxed) whatever the
+   * setting says now; only the PPN button, pressed on that sale, changes
+   * it. While composing it is the setting.
    */
   get ppnRate() {
     return this._editPpnRate !== null ? this._editPpnRate : this._settings.ppnRate;
+  }
+
+  /**
+   * The PPN button: tax or untax the sale on screen. A sale being edited
+   * changes its own rate (saved with the edit); a new sale flips the
+   * setting, which the next one starts from too.
+   */
+  togglePpn() {
+    if (!this.editing) {
+      this._settings.setPpnEnabled(!this._settings.ppnEnabled);
+      return;
+    }
+    this._editPpnRate = this._editPpnRate ? 0 : PPN_RATE;
+    this.emit('editing'); // the button
+    this.emit('values'); // the breakdown and the total
   }
 
   /** The lines before tax — the top row of the bottom-bar breakdown. */
@@ -1007,7 +1024,8 @@ export class SaleStore extends Emitter {
       seqNo,
       this._editCreatedAt,
       this.saleDate,
-      items
+      items,
+      this.ppnRate
     );
     this.cancelEdit(); // it is written, so this only closes the edit
     this.emit('editSaved', seqNo);

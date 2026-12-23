@@ -307,7 +307,7 @@ export class Database {
    * Save an edited sale: its new lines and its figures, all or none, so an
    * interrupted save can't leave a total that disagrees with its lines.
    */
-  async updateSale(txnId, { total, seqNo, createdAt, saleDate }, items) {
+  async updateSale(txnId, { total, seqNo, createdAt, saleDate, ppnRate }, items) {
     const tx = this._tx([STORES.transactions, STORES.lineItems], 'readwrite');
     const sales = tx.objectStore(STORES.transactions);
     const lines = tx.objectStore(STORES.lineItems);
@@ -326,6 +326,7 @@ export class Database {
         seqNo: Number(seqNo),
         createdAt: String(createdAt),
         saleDate: String(saleDate),
+        ppnRate: Number(ppnRate),
       });
     }
     await done(tx);
